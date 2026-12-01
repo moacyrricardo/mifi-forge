@@ -176,7 +176,24 @@
     var s = Math.round((Date.now() - ts) / 1000);
     if (s < 5) return t('Updated just now');
     if (s < 60) return t('Updated {n} s ago', { n: s });
-    return t('Updated {n} min ago', { n: Math.round(s / 60) });
+    if (s < 3600) return t('Updated {n} min ago', { n: Math.round(s / 60) });
+    if (s < 86400) return t('Updated {n} h ago', { n: Math.floor(s / 3600) });
+    return t('Updated {n} d ago', { n: Math.floor(s / 86400) });
+  };
+  /* When something happened (message lists): "now", "5 min", "3 h", "Yesterday", weekday within a
+     week, else a short date. Not "Updated …": that wording is for data freshness. */
+  U.when = function (ts) {
+    if (!ts) return '';
+    var d = new Date(+ts), now = new Date(), s = Math.round((now - d) / 1000);
+    if (s < 60) return t('now');
+    if (s < 3600) return t('{n} min', { n: Math.floor(s / 60) });
+    var day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    if (+d >= day0) return t('{n} h', { n: Math.floor(s / 3600) });
+    if (+d >= day0 - 86400000) return t('Yesterday');
+    var zh = W.NUI_I18N && W.NUI_I18N.lang === 'zh';
+    if (+d >= day0 - 6 * 86400000) return d.toLocaleDateString(zh ? 'zh-CN' : 'en', { weekday: 'short' });
+    var o = { month: 'short', day: 'numeric' }; if (d.getFullYear() !== now.getFullYear()) o.year = 'numeric';
+    return d.toLocaleDateString(zh ? 'zh-CN' : 'en', o);
   };
   U.bars = function (n, of) {
     var h = '<span class="bars" aria-label="' + n + '/' + of + '">';

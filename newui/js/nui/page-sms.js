@@ -78,7 +78,7 @@
         var carrier = !isNum(th.address);
         h += '<div class="li thread' + (th.unread ? ' unread' : '') + (st.cur === th ? ' on' : '') + '" data-i="' + i + '">' +
           '<div class="av' + (carrier ? ' carrier' : '') + '">' + esc(initials(th.address)) + '</div>' +
-          '<div class="grow" style="min-width:0"><div class="nm">' + esc(th.address) + '<span class="sms-time">' + esc(U.ago(th.date)) + '</span></div>' +
+          '<div class="grow" style="min-width:0"><div class="nm">' + esc(th.address) + '<span class="sms-time">' + esc(U.when(th.date)) + '</span></div>' +
           '<div class="sub" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(th.last.body) + '</div></div>' +
           (th.unread ? '<span class="badge">' + th.unread + '</span>' : '') + '</div>';
       });

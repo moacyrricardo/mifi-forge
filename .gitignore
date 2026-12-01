@@ -27,3 +27,4 @@ __pycache__/
 nui-api/sms-helper/build/
 *.dex
 nui-api/sms-receiver/build/
+dist/

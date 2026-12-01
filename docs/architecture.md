@@ -143,6 +143,10 @@ engine is [`nui-api/bin/acl.sh`](../nui-api/bin/acl.sh). State lives in `/data/l
   the list. adb over USB is never affected.
 - **Staying applied:** the background loop runs `acl.sh ensure` every minute. It re-applies the rules
   at boot, if `netd` drops the hooks, or when the USB client's MAC changes.
+- **Verified on the MF800 with a real phone (2026-12-01):** blocking kicked it off the Wi-Fi within 2 s.
+  It kept re-associating, and every packet hit the DROP rules in both chains. After unblocking, it
+  was back online within 9 s. The self/USB guards, allow-list USB exemption and input checks were
+  tested through the CGI.
 - **Limits:** a blocked device still uses one of the hotspot's association slots until it gives up.
   MAC addresses can be spoofed, and phones that randomize their Wi-Fi MAC per network show up as a
   new device after a reset.

@@ -1,0 +1,134 @@
+#!/system/bin/sh
+# nui-api — root CGI sidecar for newui backend features (SMS v1: funcNo 3000, 3401-3403, 3405).
+# Run by busybox httpd on 192.168.100.1:8088. LAN-only. Reversible: lives entirely in /data/local/nui.
+# Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
+BB=/system/bin/busybox
+SQL=/system/xbin/sqlite3
+DB=/data/data/com.android.providers.telephony/databases/mmssms.db
+RUN=/data/local/nui/run
+TOKENS="$RUN/tokens"
+TTL=43200
+NOW=$("$BB" date +%s)
+
+# --- read body ---
+LEN="${CONTENT_LENGTH:-0}"
+BODY=""
+[ "$LEN" -gt 0 ] 2>/dev/null && BODY=$("$BB" dd bs=1 count="$LEN" 2>/dev/null)
+
+# --- json field extract: jget <key> ; strings and numbers ---
+jget() {
+  "$BB" printf '%s' "$BODY" | "$BB" awk -v k="$1" '
+    { s=$0
+      # string value  "key":"...."
+      re="\"" k "\"[ \t]*:[ \t]*\""
+      if (match(s, re)) {
+        rest=substr(s, RSTART+RLENGTH); out=""; i=1
+        while (i<=length(rest)) { c=substr(rest,i,1)
+          if (c=="\\") { out=out substr(rest,i,2); i+=2; continue }
+          if (c=="\"") break
+          out=out c; i++ }
+        print out; found=1; exit }
+    }
+    END{ if(!found){} }'
+  # numeric value  "key": 123
+  if [ -z "$__g" ]; then :; fi
+}
+# numeric/bare value extractor
+nget() { "$BB" printf '%s' "$BODY" | "$BB" grep -oE "\"$1\"[ \t]*:[ \t]*[0-9]+" | "$BB" grep -oE '[0-9]+$' | "$BB" head -1; }
+
+# --- response helpers ---
+emit() { # emit <json-results-or-empty> ; wraps success envelope
+  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: http://192.168.100.1\r\nCache-Control: no-store\r\n\r\n'
+  "$BB" printf '{"flag":"1","error_info":"none","results":[%s]}' "$1"
+}
+fail() { # fail <error_info> [extra_fields]
+  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: http://192.168.100.1\r\nCache-Control: no-store\r\n\r\n'
+  "$BB" printf '{"flag":"0","error_info":"%s"%s,"results":[]}' "$1" "$2"
+}
+
+FN=$(nget funcNo)
+[ -z "$FN" ] && { fail "bad request"; exit 0; }
+
+# ---------- 3000: auth (verify vs stock Jetty on loopback, mint token) ----------
+if [ "$FN" = "3000" ]; then
+  U=$(jget username); P=$(jget password)
+  R=$("$BB" wget -q -O - --header='Content-Type: application/x-www-form-urlencoded' \
+        --post-data="{\"funcNo\":1000,\"username\":\"$U\",\"password\":\"$P\"}" \
+        "http://127.0.0.1/ajax" 2>/dev/null)
+  echo "$R" | "$BB" grep -q '"flag":"1"' || { fail "Unauthorized" ',"auth_required":true'; exit 0; }
+  TOK=$("$BB" dd if=/dev/urandom bs=16 count=1 2>/dev/null | "$BB" md5sum | "$BB" awk '{print $1}')
+  "$BB" mkdir -p "$RUN"; : > "$TOKENS.tmp"
+  # prune expired, keep valid
+  [ -f "$TOKENS" ] && "$BB" awk -v now="$NOW" '$3>now' "$TOKENS" >> "$TOKENS.tmp" 2>/dev/null
+  "$BB" printf '%s %s %s\n' "$TOK" "${REMOTE_ADDR:-?}" "$((NOW+TTL))" >> "$TOKENS.tmp"
+  "$BB" mv "$TOKENS.tmp" "$TOKENS"; "$BB" chmod 600 "$TOKENS"
+  emit "{\"token\":\"$TOK\",\"ttl\":$TTL,\"api_ver\":\"1.0\"}"
+  exit 0
+fi
+
+# ---------- token gate for everything else ----------
+TOK=$(jget token)
+AUTH=0
+if [ -n "$TOK" ] && [ -f "$TOKENS" ]; then
+  LINE=$("$BB" grep "^$TOK " "$TOKENS" 2>/dev/null)
+  if [ -n "$LINE" ]; then
+    EXP=$("$BB" printf '%s' "$LINE" | "$BB" awk '{print $3}')
+    ADDR=$("$BB" printf '%s' "$LINE" | "$BB" awk '{print $2}')
+    [ "$EXP" -gt "$NOW" ] 2>/dev/null && [ "$ADDR" = "${REMOTE_ADDR:-?}" ] && AUTH=1
+  fi
+fi
+[ "$AUTH" = 1 ] || { fail "Unauthorized" ',"auth_required":true'; exit 0; }
+
+case "$FN" in
+  # ---------- 3401: inbox list (most recent, paginated) ----------
+  # SQLite 3.7.11 has no char(); build real control bytes in-shell. col sep=US(0x1f),
+  # body newlines -> SOH(0x01). awk builds JSON and escapes \ " newline tab.
+  3401)
+    LIM=$(nget limit); [ -z "$LIM" ] && LIM=50; [ "$LIM" -gt 200 ] 2>/dev/null && LIM=200
+    OFF=$(nget offset); [ -z "$OFF" ] && OFF=0
+    US=$("$BB" printf '\037'); SOH=$("$BB" printf '\001'); NL=$("$BB" printf '\012'); CR=$("$BB" printf '\015')
+    Q="SELECT _id||'$US'||ifnull(thread_id,0)||'$US'||ifnull(date,0)||'$US'||ifnull(read,1)||'$US'||ifnull(type,1)||'$US'||ifnull(replace(address,'$US',' '),'')||'$US'||ifnull(replace(replace(body,'$CR',''),'$NL','$SOH'),'') FROM sms ORDER BY date DESC LIMIT $LIM OFFSET $OFF;"
+    ROWS=$("$SQL" "$DB" "$Q" 2>/dev/null | "$BB" awk -F"$US" -v soh="$SOH" '
+      function je(s){ gsub(/\\/,"\\\\",s); gsub(/"/,"\\\"",s); gsub(soh,"\\n",s); gsub(/\t/,"\\t",s); return s }
+      { if(seen) printf ","; seen=1; printf "{\"id\":%s,\"thread\":%s,\"date\":%s,\"read\":%s,\"type\":%s,\"address\":\"%s\",\"body\":\"%s\"}", $1,$2,$3,$4,$5, je($6), je($7) }
+    ')
+    emit "{\"messages\":[$ROWS]}"
+    ;;
+  # ---------- 3405: unread count ----------
+  3405)
+    N=$("$SQL" "$DB" "SELECT count(*) FROM sms WHERE read=0 AND type=1;" 2>/dev/null); [ -z "$N" ] && N=0
+    emit "{\"unread\":$N}"
+    ;;
+  # ---------- 3402: mark read ----------
+  3402)
+    ID=$(nget id); "$BB" printf '%s' "$ID" | "$BB" grep -qE '^[0-9]+$' || { fail "bad id"; exit 0; }
+    /system/bin/content update --uri "content://sms/$ID" --bind read:i:1 >/dev/null 2>&1 \
+      || "$SQL" "$DB" "UPDATE sms SET read=1, seen=1 WHERE _id=$ID;" 2>/dev/null
+    emit "{}"
+    ;;
+  # ---------- 3403: delete ----------
+  3403)
+    ID=$(nget id); "$BB" printf '%s' "$ID" | "$BB" grep -qE '^[0-9]+$' || { fail "bad id"; exit 0; }
+    /system/bin/content delete --uri "content://sms/$ID" >/dev/null 2>&1 \
+      || "$SQL" "$DB" "DELETE FROM sms WHERE _id=$ID;" 2>/dev/null
+    emit "{}"
+    ;;
+  # ---------- 3404: send (DEX helper via app_process; degrades if not installed) ----------
+  3404)
+    DEX=/data/local/nui/bin/nui-sms.dex
+    [ -f "$DEX" ] || { fail "Send helper not installed" ',"unavailable":true'; exit 0; }
+    DEST=$(jget dest); TEXT=$(jget text); RID=$(nget req_id); [ -z "$RID" ] && RID=x
+    "$BB" printf '%s' "$DEST" | "$BB" grep -qE '^\+?[0-9*#]{3,20}$' || { fail "bad destination"; exit 0; }
+    [ -n "$TEXT" ] || { fail "empty message"; exit 0; }
+    # jget returns the JSON-escaped value; decode the common escapes before encoding to base64
+    TEXT=$("$BB" printf '%s' "$TEXT" | "$BB" sed 's/\\n/\
+/g; s/\\"/"/g; s/\\\\/\\/g')
+    B64=$("$BB" printf '%s' "$TEXT" | "$BB" base64 2>/dev/null | "$BB" tr -d '\n')
+    OUT=$(CLASSPATH="$DEX" /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" 2>&1)
+    echo "$OUT" | "$BB" grep -q '^SENT' && emit "{\"sent\":true}" || fail "send failed"
+    ;;
+  *)
+    fail "not supported"
+    ;;
+esac
+exit 0

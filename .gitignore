@@ -1,0 +1,24 @@
+# Device-specific evidence (contains IMEI, MACs, SSIDs) — not for publication
+dumps/
+
+# Vendor stock firmware snapshots + APK + manuals (copyright; do not redistribute)
+webui-backup/
+
+# Internal agent task briefs (orchestration scratch, superseded by docs/)
+briefs/
+
+# Build artifacts
+*.class
+node_modules/
+.worktrees/
+
+# Editor / OS
+.DS_Store
+*.swp
+findings/
+
+# Test/dev captures (some live shots may render the real SSID/IP) and caches
+newui/.test/
+newui/tools/.shots/
+__pycache__/
+*.pyc

@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+// Headless end-to-end smoke test for the new UI against the mock transport.
+// Drives Chromium over the DevTools protocol (Node ≥ 22, no npm deps).
+//
+//   node tools/smoke.mjs                 # runs all flows, writes screenshots to tools/.shots/
+//   CHROME=/usr/bin/chromium node tools/smoke.mjs
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const SHOTS = join(ROOT, 'tools', '.shots');
+const CHROME = process.env.CHROME || 'chromium';
+const PORT = 9333 + Math.floor(Math.random() * 500);
+const base = 'file://' + ROOT + '/';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+mkdirSync(SHOTS, { recursive: true });
+
+const profile = mkdtempSync(join(tmpdir(), 'nui-smoke-'));
+const chrome = spawn(CHROME, ['--headless', '--disable-gpu', '--hide-scrollbars', `--remote-debugging-port=${PORT}`,
+  `--user-data-dir=${profile}`, '--allow-file-access-from-files', 'about:blank'], { stdio: 'ignore' });
+
+let ws, id = 0; const pending = new Map(); const errors = [];
+async function connect() {
+  for (let i = 0; i < 50; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+      const page = list.find((t) => t.type === 'page');
+      if (page) { ws = new WebSocket(page.webSocketDebuggerUrl); break; }
+    } catch {}
+    await sleep(200);
+  }
+  await new Promise((r) => ws.addEventListener('open', r));
+  ws.addEventListener('message', (m) => {
+    const d = JSON.parse(m.data);
+    if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
+    if (d.method === 'Runtime.exceptionThrown') errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
+    if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push(d.params.args.map((a) => a.value || a.description).join(' '));
+  });
+  await send('Runtime.enable'); await send('Page.enable');
+}
+function send(method, params = {}) {
+  return new Promise((r) => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+}
+async function js(expr) {
+  const r = await send('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) throw new Error('eval failed: ' + expr + '\n' + JSON.stringify(r.result.exceptionDetails.exception?.description));
+  return r.result?.result?.value;
+}
+async function size(w, h) { await send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 1, mobile: w < 600 }); }
+async function go(url) { await send('Page.navigate', { url: base + url }); await sleep(900); }
+async function shot(name) {
+  const r = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true });
+  writeFileSync(join(SHOTS, name + '.png'), Buffer.from(r.result.data, 'base64'));
+}
+async function until(expr, ms = 8000, what = expr) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) { if (await js(expr)) return true; await sleep(250); }
+  throw new Error('timeout waiting for: ' + what);
+}
+const text = () => js('document.body.innerText');
+const click = (sel) => js(`(function(){var e=document.querySelector(${JSON.stringify(sel)});if(!e)throw new Error('no '+${JSON.stringify(sel)});e.click();return true})()`);
+const type = (sel, v) => js(`(function(){var e=document.querySelector(${JSON.stringify(sel)});e.value=${JSON.stringify(v)};e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
+const has = (s) => `document.body.innerText.indexOf(${JSON.stringify(s)})>=0`;
+const modalOk = () => click('.modal [data-ok]');
+
+let pass = 0, fail = 0;
+async function step(name, fn) {
+  try { await fn(); pass++; console.log('  ✓', name); }
+  catch (e) { fail++; console.log('  ✗', name, '\n     ', e.message.split('\n')[0]); }
+}
+async function login(scn) {
+  await go('index.html?mock=' + scn);
+  await js('sessionStorage.removeItem("nui_mock_state");sessionStorage.removeItem("nui_auth");localStorage.clear();true');
+  await go('index.html?mock=' + scn);
+  await type('#u', 'admin'); await type('#p', 'admin'); await click('#go');
+  await until('location.pathname.endsWith("main.html")', 5000, 'main.html after login');
+  await sleep(800);
+}
+
+await connect();
+console.log('desktop 1280 / phone 375 / small 320, mock transport');
+
+await step('login rejects a wrong password', async () => {
+  await size(375, 800);
+  await go('index.html?mock=normal');
+  await js('sessionStorage.clear();localStorage.clear();true');
+  await go('index.html?mock=normal');
+  await type('#u', 'admin'); await type('#p', 'nope'); await click('#go');
+  await until('!document.querySelector("#err").hidden', 4000, 'login error');
+  await shot('login-error-375');
+});
+await step('login succeeds and lands on Overview', async () => {
+  await type('#p', 'admin'); await click('#go');
+  await until('location.pathname.endsWith("main.html")', 5000);
+  await until(has('Connected') + '&&' + has('default admin password'), 6000, 'connected + default pw warning');
+  await size(1280, 900); await sleep(300); await shot('home-1280');
+});
+await step('mobile data toggle → funcNo 1004', async () => {
+  await click('#dataSw');
+  await until(has('Mobile data off'), 6000);
+  await until('sessionStorage.getItem("conn_mode")==="1"', 3000);
+  await click('#dataSw'); await until('sessionStorage.getItem("conn_mode")==="0"', 6000);
+});
+await step('devices: list, block (confirm), undo', async () => {
+  await js('location.hash="devices"'); await until(has('ESP_3A1F2B'), 6000);
+  await click('[data-act="block"][data-mac="24:0A:C4:3A:1F:2B"]');
+  await until('document.querySelector(".modal")', 3000); await modalOk();
+  await until('!' + has('ESP_3A1F2B') + '||document.querySelector("[data-tab=acl] .n").textContent==="2"', 6000, 'blocked');
+  await until('document.querySelector("[data-tab=acl] .n").textContent==="2"', 6000, 'blocked count 2');
+  await click('.toast button'); // Undo
+  await until('document.querySelector("[data-tab=acl] .n").textContent==="1"', 6000, 'undo → 1 blocked');
+});
+await step('devices: self and USB rows cannot be kicked/blocked', async () => {
+  const r = await js(`[document.querySelector('[data-act=kick][data-mac="3C:28:6D:4A:91:0E"]').disabled, document.querySelector('[data-act=block][data-mac="02:1A:11:F0:00:01"]').disabled]`);
+  if (!r[0] || !r[1]) throw new Error('lockout guard missing ' + r);
+});
+await step('devices: kick removes the client', async () => {
+  await click('[data-act="kick"][data-mac="F4:D4:88:7B:22:C1"]');
+  await until('!' + has('MacBook-Air'), 6000);
+});
+await step('devices: invalid MAC rejected, valid MAC blocked, unblock', async () => {
+  await click('[data-tab="acl"]'); await type('#macIn', 'zz:12'); await click('#macAdd');
+  await until('document.querySelector("#macIn").classList.contains("bad")', 2000);
+  await type('#macIn', '00-11-22-33-44-55'); await click('#macAdd');
+  await until(has('00:11:22:33:44:55'), 6000);
+  await click('[data-act="unblock"][data-mac="00:11:22:33:44:55"]');
+  await until('!' + has('00:11:22:33:44:55'), 6000);
+});
+await step('devices: switch to allow list seeds connected Wi-Fi clients', async () => {
+  await click('[data-acl="allow"]'); await until('document.querySelector(".modal")', 3000); await modalOk();
+  await until(has('Allow list active'), 20000);
+  await click('[data-tab="acl"]');
+  await until(has('3C:28:6D:4A:91:0E'), 6000, 'self in allow list');
+  const dis = await js('document.querySelector(\'[data-act=unallow][data-mac="3C:28:6D:4A:91:0E"]\').disabled');
+  if (!dis) throw new Error('could remove self from allow list');
+  await shot('devices-allow-1280');
+});
+await step('Wi-Fi: rename → restart → verified by read-back', async () => {
+  await js('location.hash="wifi"'); await until('document.querySelector("#ssid")', 6000);
+  await type('#ssid', 'Casa-4G'); await click('#saveName');
+  await until('document.querySelector(".modal")', 3000); await modalOk();
+  await until('document.querySelector(".busy")', 3000);
+  await shot('wifi-restarting-1280');
+  await until(has('Verified'), 30000, 'verified toast');
+  if ((await js('document.querySelector("#ssid").value')) !== 'Casa-4G') throw new Error('ssid not re-read');
+});
+await step('Wi-Fi: password with symbols is rejected', async () => {
+  await type('#wpw', 'abc!defgh');
+  if (!(await js('document.querySelector("#saveSec").disabled'))) throw new Error('save enabled for invalid pw');
+  await type('#wpw', 'Str0ngPassw0rd');
+  if (await js('document.querySelector("#saveSec").disabled')) throw new Error('save disabled for valid pw');
+});
+await step('APN: add profile in slot 2, then use it', async () => {
+  await js('location.hash="mobile"'); await until(has('Add profile'), 6000);
+  await click('[data-toggle="2"]'); await type('#apn-name', 'Work'); await type('#apn-apn', 'corp.apn'); await click('#apnSave');
+  await until(has('corp.apn'), 6000);
+  await click('[data-use="2"]'); await modalOk();
+  await until('document.querySelectorAll(".chip").length&&[...document.querySelectorAll(".apn")][2].innerText.indexOf("In use")>=0', 6000, 'slot 2 in use');
+});
+await step('network mode → funcNo 1005', async () => {
+  await click('[data-nm="2"]'); await until('sessionStorage.getItem("net_mode")==="2"', 6000);
+});
+await step('admin password change clears the default-password warning', async () => {
+  await js('location.hash="password"'); await until('document.querySelector("#pw0")', 4000);
+  await type('#pw0', 'admin'); await type('#pw1', 'newpass1'); await type('#pw2', 'newpass1'); await click('#save');
+  await until(has('Admin password updated'), 6000);
+  await js('location.hash="home"'); await sleep(800);
+  if (await js(has('default admin password'))) throw new Error('warning still shown');
+});
+await step('restart waits for outage and recovery', async () => {
+  await js('location.hash="device"'); await until('document.querySelector("#reboot")', 4000);
+  await click('#reboot'); await modalOk();
+  await until('document.querySelector(".busy")', 3000);
+  await until(has('Hotspot is back online'), 45000);
+});
+await step('rejected save (scenario reject) shows an error and keeps the form', async () => {
+  await login('reject');
+  await js('location.hash="wifi"'); await until('document.querySelector("#ssid")', 6000);
+  await type('#ssid', 'Nope'); await click('#saveName'); await modalOk();
+  await until('document.querySelector(".toast.bad")', 8000, 'error toast');
+  if (await js('!!document.querySelector(".busy")')) throw new Error('busy overlay stuck');
+});
+await step('no-SIM scenario: honest state, data switch disabled', async () => {
+  await login('nosim'); await size(375, 800);
+  await until(has('No SIM card detected'), 6000);
+  if (!(await js('document.querySelector("#dataSw").disabled'))) throw new Error('switch enabled');
+  await shot('home-nosim-375');
+});
+await step('noacl scenario: no kick/block, explains why', async () => {
+  await login('noacl'); await js('location.hash="devices"');
+  await until(has('access-control add-on'), 6000);
+  if (await js('!!document.querySelector("[data-act=kick]")')) throw new Error('kick offered without add-on');
+});
+await step('stale scenario: shows "not responding" after polls fail', async () => {
+  await login('stale'); await until(has('Hotspot not responding'), 40000);
+  await shot('home-stale-375');
+});
+await step('no horizontal scroll at 320px on every page', async () => {
+  await login('normal'); await size(320, 700);
+  const bad = [];
+  for (const p of ['home', 'devices', 'mobile', 'wifi', 'sim', 'device', 'password', 'help']) {
+    await js(`location.hash="${p}"`); await sleep(1200);
+    const w = await js('document.documentElement.scrollWidth');
+    if (w > 320) bad.push(p + '=' + w);
+    await shot('p320-' + p);
+  }
+  if (bad.length) throw new Error('overflow: ' + bad.join(', '));
+});
+await step('dark theme + 中文 render', async () => {
+  await size(1280, 900);
+  await js('localStorage.setItem("nui_theme","dark");localStorage.setItem("nui_lang","zh");location.hash="home";location.reload();true');
+  await sleep(1500); await until(has('概览'), 5000);
+  await shot('home-dark-zh-1280');
+});
+
+await step('review fix: hostile MAC/name from 1011 cannot inject markup', async () => {
+  await login('normal');
+  await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));
+    s.clients.push({name:'<img src=x onerror="window.__pwn=1">',ip:'192.168.100.150',mac:'aa"><img src=x onerror="window.__pwn=2">',media:'wifi'});
+    sessionStorage.setItem('nui_mock_state',JSON.stringify(s));return true})()`);
+  await js('location.hash="devices"'); await until(has('192.168.100.150'), 8000);
+  await sleep(500);
+  if (await js('!!window.__pwn || !!document.querySelector("#listCard img")')) throw new Error('markup injected via 1011');
+});
+await step('review fix: numeric wifi_status 0 shows Wi-Fi Off', async () => {
+  await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));s.wifi.wifi_status=0;sessionStorage.setItem('nui_mock_state',JSON.stringify(s));return true})()`);
+  await js('location.hash="wifi"'); await until(has('Wi-Fi is turned off on the hotspot.'), 8000);
+});
+await step('review fix: leaving the page mid-recovery stops its poller', async () => {
+  await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));s.wifi.wifi_status=1;sessionStorage.setItem('nui_mock_state',JSON.stringify(s));return true})()`);
+  await js('location.hash="home"'); await sleep(400); await js('location.hash="wifi"');
+  await until('document.querySelector("#ssid")', 6000);
+  await type('#ssid', 'Leak-Test'); await click('#saveName'); await modalOk();
+  await until('document.querySelector(".busy")', 3000);
+  await js(`(function(){window.__n={};var h=NUI_MOCK.handle;NUI_MOCK.handle=function(q){window.__n[q.funcNo]=(window.__n[q.funcNo]||0)+1;return h(q)};return true})()`);
+  await js('location.hash="sim"'); await sleep(9000);
+  const n = await js('JSON.stringify(window.__n)');
+  if ((await js('window.__n[1006]||0')) > 0) throw new Error('Wi-Fi read-back still polling after navigation: ' + n);
+  if (await js('!!document.querySelector(".busy")')) throw new Error('busy overlay left behind');
+});
+
+await step('dev server: unreachable hotspot → labelled demo fallback', async () => {
+  const port = 8700 + Math.floor(Math.random() * 200);
+  const srv = spawn('python3', [join(ROOT, 'tools', 'devserver.py'), '--device', '127.0.0.1:9', '--port', String(port)], { stdio: 'ignore' });
+  try {
+    await sleep(800);
+    await send('Page.navigate', { url: `http://127.0.0.1:${port}/index.html?mock=off` }); await sleep(1500);
+    await until(has('Hotspot unreachable'), 8000, 'fallback banner');
+    await type('#u', 'admin'); await type('#p', 'admin'); await click('#go');
+    await until('location.pathname.endsWith("main.html")', 6000);
+    await until(has('Hotspot unreachable') + '&&' + has('Connected'), 8000);
+  } finally { srv.kill(); }
+});
+
+await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-body 3001 hides access control', async () => {
+  const dp = 8900 + Math.floor(Math.random() * 100), wp = dp + 100;
+  const dev = spawn('python3', [join(ROOT, 'tools', 'livereplay.py'), '--port', String(dp)], { stdio: 'ignore' });
+  const srv = spawn('python3', [join(ROOT, 'tools', 'devserver.py'), '--device', `127.0.0.1:${dp}`, '--port', String(wp)], { stdio: 'ignore' });
+  try {
+    await sleep(900); await size(375, 800);
+    await send('Page.navigate', { url: `http://127.0.0.1:${wp}/index.html?mock=off` }); await sleep(1200);
+    await js('sessionStorage.removeItem("nui_auth");true');
+    await type('#u', 'admin'); await type('#p', 'admin'); await click('#go');
+    await until('location.pathname.endsWith("main.html")', 6000);
+    if (await js('!!document.querySelector(".demo-bar")')) throw new Error('fell back to mock against a live-shaped device');
+    await until(has('No SIM card detected'), 8000, 'no-SIM banner');
+    const bars = await js('document.querySelectorAll("#pills .bars i.on").length');
+    if (bars !== 0) throw new Error('rssi 0 rendered ' + bars + ' bars');
+    await shot('live-home-375');
+    await js('location.hash="devices"');
+    await until(has('access-control add-on') + '&&' + has('No devices connected'), 8000, 'add-on hint + empty list');
+    if (await js('!!document.querySelector("[data-acl]")')) throw new Error('access-control controls shown');
+    await shot('live-devices-375');
+    await js('location.hash="sim"'); await until(has('Absent'), 6000);
+  } finally { srv.kill(); dev.kill(); }
+});
+
+if (errors.length) { fail++; console.log('  ✗ page errors:\n     ' + [...new Set(errors)].join('\n     ')); }
+console.log(`\n${pass} passed, ${fail} failed · screenshots in ${SHOTS}`);
+ws.close(); chrome.kill(); try { rmSync(profile, { recursive: true, force: true }); } catch {}
+process.exit(fail ? 1 : 0);

@@ -1,0 +1,990 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Messages · 4G MiFi</title>
+<style>
+/* ===== Cloned faithfully from newui/css/nui.css (product's real light theme — no viewer-adaptive dark mode) ===== */
+:root{
+  --brand:#027297; --brand-600:#015c7a; --brand-50:#e6f3f8; --sky:#00aee8; --sky-50:#e5f7fd;
+  --ok:#4f8a17; --ok-50:#eef7e2; --warn:#9a5c00; --warn-50:#fff4e0; --bad:#c62828; --bad-50:#fdecec;
+  --bg:#ecf0f5; --card:#fff; --sunk:#f5f7f9; --line:#dfe5ec; --line-2:#cbd4de;
+  --ink:#16232e; --ink-2:#4f5d6b; --ink-3:#7d8b99; --shadow:0 10px 30px rgba(10,30,50,.12);
+  --wordmark:#1a5fb4; --r:12px; --tap:44px;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans","PingFang SC","Microsoft YaHei",Arial,sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;font:15px/1.45 var(--font);color:var(--ink);background:var(--bg);overflow-x:hidden}
+button,input,select,textarea{font:inherit;color:inherit}
+a{color:var(--brand)}
+h1,h2,h3{margin:0}
+[hidden]{display:none!important}
+.mono{font-family:var(--mono);font-size:.92em}
+.muted{color:var(--ink-3)}
+.nowrap{white-space:nowrap}
+svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle}
+
+/* ---------- buttons & inputs ---------- */
+.btn{min-height:40px;border:1px solid transparent;border-radius:9px;padding:8px 16px;font-weight:600;cursor:pointer;background:var(--brand);color:#fff;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;text-decoration:none}
+.btn:hover{background:var(--brand-600)}
+.btn.ghost{background:var(--card);color:var(--ink);border-color:var(--line-2)}
+.btn.ghost:hover{background:var(--sunk)}
+.btn.danger{background:var(--bad);color:#fff}
+.btn.danger.ghost{background:var(--card);color:var(--bad);border-color:var(--bad)}
+.btn.sm{min-height:34px;padding:5px 11px;font-size:13.5px}
+.btn.xs{min-height:28px;padding:3px 9px;font-size:12px;border-radius:7px}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn .spin{width:14px;height:14px;border-width:2px;margin:0}
+.icon-btn{min-width:var(--tap);min-height:var(--tap);border:0;background:transparent;cursor:pointer;color:var(--ink-2);border-radius:8px;display:inline-flex;align-items:center;justify-content:center;position:relative}
+.icon-btn:hover{background:var(--sunk);color:var(--ink)}
+.icon-btn:disabled{opacity:.35;cursor:not-allowed}
+.field{display:block;margin-bottom:14px;min-width:0}
+.field>span{display:block;font-size:13px;font-weight:600;color:var(--ink-2);margin-bottom:5px}
+.field small{display:block;color:var(--ink-3);font-size:12.5px;margin-top:5px}
+.field small.err,.err{color:var(--bad)}
+.inp{width:100%;min-height:42px;border:1px solid var(--line-2);border-radius:9px;padding:9px 11px;background:var(--card);outline:none}
+.inp:focus{border-color:var(--brand);box-shadow:0 0 0 3px rgba(2,114,151,.25);box-shadow:0 0 0 3px color-mix(in srgb,var(--brand) 25%,transparent)}
+.inp.bad{border-color:var(--bad)}
+.inp[readonly]{background:var(--sunk);color:var(--ink-2)}
+textarea.inp{min-height:92px;resize:vertical;line-height:1.45}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.row.end{justify-content:flex-end}
+.grow{flex:1;min-width:0}
+.seg{display:inline-flex;border:1px solid var(--line-2);border-radius:9px;overflow:hidden}
+.seg button{border:0;background:var(--card);padding:6px 10px;cursor:pointer;color:var(--ink-2);min-height:34px;font-size:13px}
+.seg button.on{background:var(--brand-50);color:var(--brand);font-weight:700}
+
+/* ---------- app shell (cloned from newui/css/nui.css) ---------- */
+.wordmark{font:italic 800 24px/1 Arial,sans-serif;color:var(--wordmark);letter-spacing:-.5px;text-decoration:none;white-space:nowrap}
+.wordmark b{color:var(--sky);font:inherit}
+.top{position:sticky;top:0;z-index:20;background:var(--card);border-bottom:1px solid var(--line);display:flex;align-items:center;gap:10px;padding:8px 20px;min-height:58px}
+.top .spacer{flex:1}
+.pills{display:flex;gap:6px;align-items:center;min-width:0;flex-wrap:nowrap;overflow:hidden}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:4px 10px;font-size:13px;background:var(--sunk);color:var(--ink-2);white-space:nowrap;text-decoration:none;border:0;cursor:default}
+a.pill,button.pill{cursor:pointer}
+.pill.ok{background:var(--ok-50);color:var(--ok)}.pill.bad{background:var(--bad-50);color:var(--bad)}.pill.warn{background:var(--warn-50);color:var(--warn)}.pill.brand{background:var(--brand-50);color:var(--brand);font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+.bars{display:inline-flex;gap:2px;align-items:flex-end;height:14px}
+.bars i{width:3px;background:currentColor;border-radius:1px;opacity:.25}
+.bars i:nth-child(1){height:3px}.bars i:nth-child(2){height:6px}.bars i:nth-child(3){height:8px}.bars i:nth-child(4){height:11px}.bars i:nth-child(5){height:14px}
+.bars i.on{opacity:1}
+.batt{display:inline-flex;align-items:center;gap:5px}
+.batt .shell{width:22px;height:11px;border:1.5px solid currentColor;border-radius:2px;padding:1px;position:relative;display:inline-block}
+.batt .shell::after{content:"";position:absolute;right:-4px;top:2px;width:2px;height:4px;background:currentColor;border-radius:0 1px 1px 0}
+.batt .lvl{display:block;height:100%;background:currentColor;border-radius:1px}
+
+.layout{display:flex;max-width:1220px;margin:0 auto}
+.side{width:244px;flex:none;padding:16px 12px;position:sticky;top:58px;align-self:flex-start;max-height:calc(100vh - 58px);overflow:auto}
+.nav-group{font-size:11px;text-transform:uppercase;letter-spacing:.07em;color:var(--ink-3);margin:16px 10px 6px;font-weight:700}
+.nav-item{display:flex;align-items:center;gap:10px;width:100%;min-height:var(--tap);border:0;background:transparent;text-align:left;padding:8px 10px;border-radius:9px;cursor:pointer;color:var(--ink-2);font-weight:500;text-decoration:none}
+.nav-item:hover{background:var(--line);color:var(--ink)}
+.nav-item.on{background:var(--card);color:var(--brand);font-weight:650;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.badge{margin-left:auto;font-size:11px;font-weight:700;background:var(--brand);color:#fff;border-radius:999px;padding:1px 7px;min-width:20px;text-align:center}
+.badge.bad{background:var(--bad);color:#fff}
+
+.view{flex:1;min-width:0;padding:22px 24px 110px}
+.page-h{display:flex;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.page-h h1{font-size:22px}
+.page-h p{margin:2px 0 0;color:var(--ink-2);font-size:14px}
+.card{background:var(--card);border-radius:var(--r);border:1px solid var(--line);padding:18px 20px;min-width:0}
+.card+.card{margin-top:16px}
+.alert{display:flex;gap:12px;align-items:flex-start;border-radius:10px;padding:12px 14px;font-size:14px;margin-bottom:16px;border:1px solid transparent}
+.alert b{display:block}
+.alert .grow{flex:1}
+.alert.warn{background:var(--warn-50);color:var(--warn);border-color:rgba(154,92,0,.3);border-color:color-mix(in srgb,var(--warn) 30%,transparent)}
+.alert.info{background:var(--sky-50);color:var(--ink);border-color:rgba(0,174,232,.35);border-color:color-mix(in srgb,var(--sky) 35%,transparent)}
+.alert.info svg{color:var(--sky)}
+
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:6px;overflow-x:auto}
+.tabs button{border:0;background:none;padding:10px 12px;min-height:var(--tap);cursor:pointer;color:var(--ink-2);font-weight:600;border-bottom:2px solid transparent;margin-bottom:-1px;white-space:nowrap}
+.tabs button.on{color:var(--brand);border-color:var(--brand)}
+.tabs .n{font-size:12px;background:var(--sunk);border-radius:99px;padding:1px 7px;margin-left:5px;color:var(--ink-2)}
+.chip{font-size:11px;font-weight:700;padding:2px 8px;border-radius:99px;background:var(--ok-50);color:var(--ok);white-space:nowrap}
+.chip.me{background:var(--sky-50);color:var(--brand)}.chip.n{background:var(--sunk);color:var(--ink-2);border:1px solid var(--line)}.chip.w{background:var(--warn-50);color:var(--warn)}.chip.b{background:var(--bad-50);color:var(--bad)}
+.empty{text-align:center;color:var(--ink-3);padding:36px 16px;font-size:14px}
+.ring{width:60px;height:60px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;flex:none;background:var(--sunk);color:var(--ink-3);margin-bottom:12px}
+.ring.warn{background:var(--warn-50);color:var(--warn)}
+.ring.brand{background:var(--brand-50);color:var(--brand)}
+.ring svg.i{width:28px;height:28px}
+
+/* ---------- overlays (cloned from newui/css/nui.css) ---------- */
+.modal-bg{position:fixed;top:0;right:0;bottom:0;left:0;background:rgba(5,15,25,.5);z-index:60;display:flex;align-items:center;justify-content:center;padding:16px}
+.modal{background:var(--card);border-radius:14px;max-width:460px;width:100%;padding:22px;box-shadow:var(--shadow);max-height:calc(100vh - 32px);overflow:auto}
+.modal h2{font-size:18px;margin-bottom:8px}
+.modal p{margin:0 0 12px;color:var(--ink-2);font-size:14px}
+.modal .acts{display:flex;justify-content:flex-end;gap:8px;margin-top:16px;flex-wrap:wrap}
+.spin{width:14px;height:14px;border:2px solid currentColor;border-top-color:transparent;border-radius:50%;animation:spin .8s linear infinite;display:inline-block}
+@keyframes spin{to{transform:rotate(360deg)}}
+.toasts{position:fixed;top:68px;right:16px;z-index:80;display:flex;flex-direction:column;gap:8px;max-width:calc(100vw - 32px)}
+.toast{background:#16232e;color:#fff;border-radius:10px;padding:10px 14px;font-size:14px;display:flex;gap:8px;align-items:center;box-shadow:var(--shadow);animation:tin .2s}
+.toast.bad svg{color:#ff8a80}.toast svg{color:#8dc63f}
+@keyframes tin{from{opacity:0;transform:translateY(-6px)}}
+
+/* ---------- sms surface (net-new components composed from newui tokens) ---------- */
+.sms-shell{display:grid;grid-template-columns:330px minmax(0,1fr);gap:16px;align-items:start}
+.sms-list-card{padding:12px 14px 14px}
+.sms-thread-row{display:flex;gap:10px;align-items:flex-start;width:100%;border:0;background:transparent;text-align:left;padding:11px 10px;border-radius:10px;cursor:pointer;border-top:1px solid var(--line);transition:background .12s;min-width:0}
+.sms-thread-row:first-child{border-top:0}
+.sms-thread-row:hover{background:var(--sunk)}
+.sms-thread-row.on{background:var(--brand-50)}
+.sms-thread-row .av{width:38px;height:38px;border-radius:10px;background:var(--sunk);color:var(--ink-2);display:flex;align-items:center;justify-content:center;flex:none;font-weight:700;font-size:14px;position:relative}
+.sms-thread-row.unread .av{background:var(--brand-50);color:var(--brand)}
+.sms-dot{width:9px;height:9px;border-radius:50%;background:var(--brand);position:absolute;top:-2px;right:-2px;border:2px solid var(--card)}
+.sms-t-top{display:flex;align-items:baseline;justify-content:space-between;gap:8px;min-width:0}
+.sms-t-addr{font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.sms-thread-row.unread .sms-t-addr{font-weight:750;color:var(--ink)}
+.sms-t-time{font-size:12px;color:var(--ink-3);white-space:nowrap;flex:none}
+.sms-t-snip{font-size:13px;color:var(--ink-2);margin-top:2px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.sms-thread-row.unread .sms-t-snip{color:var(--ink);font-weight:500}
+.sms-t-meta{display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap}
+
+.sms-detail-card{padding:0;overflow:hidden;display:flex;flex-direction:column;min-height:520px}
+.sms-d-head{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid var(--line);background:var(--card);flex-wrap:wrap}
+.sms-d-head .back-btn{display:none}
+.sms-d-title{font-weight:700;font-size:16px;overflow-wrap:anywhere}
+.sms-d-sub{font-size:12.5px;color:var(--ink-3)}
+.sms-msgs{padding:16px;display:flex;flex-direction:column;gap:12px;background:var(--sunk);flex:1;min-height:280px;max-height:520px;overflow-y:auto}
+.sms-msg{display:flex;flex-direction:column;max-width:84%;min-width:0}
+.sms-msg.in{align-self:flex-start}
+.sms-msg.out{align-self:flex-end;align-items:flex-end}
+.sms-bubble{padding:10px 13px;border-radius:14px;font-size:14.5px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+.sms-msg.in .sms-bubble{border-bottom-left-radius:4px}
+.sms-msg.in.unread .sms-bubble{border-color:var(--brand);box-shadow:0 0 0 1px rgba(2,114,151,.18)}
+.sms-msg.out .sms-bubble{background:var(--brand);color:#fff;border-color:transparent;border-bottom-right-radius:4px}
+.sms-msg.failed .sms-bubble{background:var(--bad-50);color:var(--bad);border-color:var(--bad)}
+.sms-m-foot{display:flex;align-items:center;gap:6px;margin-top:4px;font-size:11.5px;color:var(--ink-3);flex-wrap:wrap}
+.sms-m-acts{display:inline-flex;gap:4px;align-items:center}
+.sms-m-acts button{border:0;background:transparent;color:var(--ink-3);cursor:pointer;padding:2px 6px;border-radius:6px;font-size:11.5px;display:inline-flex;align-items:center;gap:3px}
+.sms-m-acts button:hover{background:var(--line);color:var(--ink)}
+.sms-m-acts button.red:hover{background:var(--bad-50);color:var(--bad)}
+.sms-m-acts svg.i{width:13px;height:13px}
+
+.sms-reply-bar{padding:12px 16px;border-top:1px solid var(--line);background:var(--card)}
+.sms-reply-bar textarea.inp{min-height:66px}
+.sms-counter{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:8px;flex-wrap:wrap;font-size:12.5px}
+.sms-seg-pill{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:var(--sunk);color:var(--ink-2);font-variant-numeric:tabular-nums}
+.sms-seg-pill.warn{background:var(--warn-50);color:var(--warn);font-weight:600}
+.sms-seg-pill.bad{background:var(--bad-50);color:var(--bad);font-weight:600}
+.sms-noreply{padding:12px 16px;border-top:1px solid var(--line);background:var(--sunk);color:var(--ink-2);font-size:13px;display:flex;align-items:center;gap:8px}
+
+.sms-compose-pad{padding:18px 18px 20px}
+.sms-shortcodes{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px;align-items:center}
+.sms-sc-chip{border:1px solid var(--line-2);background:var(--sunk);color:var(--ink);border-radius:999px;padding:5px 11px;font-size:12.5px;cursor:pointer;display:inline-flex;align-items:center;gap:5px;min-height:32px}
+.sms-sc-chip:hover{border-color:var(--brand);background:var(--brand-50);color:var(--brand)}
+.sms-sc-chip small{color:var(--ink-3);font-family:var(--mono);font-size:11px}
+
+/* ---------- mobile (cloned from newui/css/nui.css) ---------- */
+.tabbar{display:none}
+.sheet-bg{position:fixed;top:0;right:0;bottom:0;left:0;z-index:49;background:rgba(5,15,25,.35)}
+.sheet{position:fixed;left:0;right:0;bottom:0;z-index:50;background:var(--card);border-radius:16px 16px 0 0;padding:10px 12px calc(76px + env(safe-area-inset-bottom));box-shadow:var(--shadow)}
+.sheet .grab{width:40px;height:4px;background:var(--line-2);border-radius:9px;margin:0 auto 10px}
+
+@media (max-width:900px){
+  .sms-shell{grid-template-columns:1fr}
+  .sms-shell[data-mobile-view="list"] .sms-detail-card{display:none}
+  .sms-shell[data-mobile-view="detail"] .sms-list-card,
+  .sms-shell[data-mobile-view="compose"] .sms-list-card{display:none}
+  .sms-d-head .back-btn{display:inline-flex}
+  .sms-detail-card{min-height:420px}
+  .sms-msgs{max-height:none}
+}
+@media (max-width:820px){
+  .side,.hide-m{display:none!important}
+  .view{padding:16px 16px calc(112px + env(safe-area-inset-bottom))}
+  .top{padding:8px 12px;gap:6px}
+  .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:30;background:var(--card);border-top:1px solid var(--line);padding:4px 2px calc(4px + env(safe-area-inset-bottom))}
+  .tabbar button{flex:1;min-width:0;border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--ink-3);padding:6px 0;min-height:52px;cursor:pointer;position:relative}
+  .tabbar button span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .tabbar button.on{color:var(--brand);font-weight:650}
+  .tab-badge{position:absolute;top:4px;right:calc(50% - 18px);background:var(--brand);color:#fff;font-size:10px;font-weight:700;border-radius:999px;padding:0 5px;min-width:16px;height:16px;line-height:16px;text-align:center}
+  .page-h h1{font-size:20px}
+  .toasts{left:16px;right:16px;top:auto;bottom:calc(84px + env(safe-area-inset-bottom))}
+  .card{padding:14px}
+  .sms-list-card{padding:10px 10px 12px}
+  .sms-detail-card{padding:0}
+  .sms-msg{max-width:92%}
+}
+@media (max-width:380px){
+  .wordmark{font-size:20px}
+  .pill{padding:3px 8px;font-size:12px}
+}
+
+/* ===== Presentation shell controls (OUTSIDE the product surface — off/minimal by default per /prototype:mockup §3–§4) ===== */
+.proto-dock{position:fixed;right:14px;bottom:14px;z-index:90;display:flex;align-items:center;gap:6px;background:rgba(22,35,46,.92);color:#e9eff5;padding:5px 7px;border-radius:999px;box-shadow:0 6px 20px rgba(0,0,0,.22);font:12px/1 var(--font);backdrop-filter:blur(6px)}
+.proto-dock button{border:0;background:transparent;color:#c9d6e2;padding:6px 9px;border-radius:999px;cursor:pointer;font-weight:600;font-size:12px;white-space:nowrap}
+.proto-dock button:hover{color:#fff;background:rgba(255,255,255,.1)}
+.proto-dock button.on{background:#027297;color:#fff}
+.proto-dock .sep{width:1px;height:16px;background:rgba(255,255,255,.18)}
+.proto-panel{position:fixed;right:14px;bottom:56px;z-index:90;width:min(360px,calc(100vw - 28px));max-height:min(72vh,520px);overflow:auto;background:#16232e;color:#e6edf4;border:1px solid rgba(255,255,255,.14);border-radius:12px;padding:14px 16px;box-shadow:0 14px 36px rgba(0,0,0,.35);font:12.5px/1.5 var(--font)}
+.proto-panel h3{font-size:13px;margin:0 0 8px;color:#fff;display:flex;align-items:center;justify-content:space-between}
+.proto-panel h4{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#7fd3f5;margin:11px 0 4px}
+.proto-panel p,.proto-panel ul{margin:0 0 6px;color:#cbd7e3}
+.proto-panel ul{padding-left:16px}
+.proto-panel li{margin-bottom:3px}
+.proto-panel code{font-family:var(--mono);font-size:11.5px;background:rgba(255,255,255,.08);padding:1px 4px;border-radius:4px;color:#fff}
+body.ann-on [data-ann]{outline:2px dashed #d97706;outline-offset:2px;position:relative}
+body.ann-on [data-ann]::after{content:attr(data-ann);position:absolute;top:-10px;right:6px;background:#d97706;color:#fff;font:700 10px/1.3 var(--font);padding:2px 6px;border-radius:4px;z-index:35;pointer-events:none;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.2)}
+@media (max-width:820px){
+  .proto-dock{bottom:66px;right:10px}
+  .proto-panel{bottom:108px;right:10px}
+}
+</style>
+</head>
+<body>
+<!-- Inline SVG sprite (cloned from newui/js/nui/ui.js + net-new SMS icons) -->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-signal" viewBox="0 0 24 24"><path d="M4 20v-3M9 20v-7M14 20v-11M19 20V4"/></symbol>
+  <symbol id="i-sim" viewBox="0 0 24 24"><path d="M7 3h7l5 5v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><rect x="9" y="11" width="6" height="6" rx="1"/></symbol>
+  <symbol id="i-sms" viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3v-3H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/><path d="M7 10h10M7 14h6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M6 6l1 14a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-14M10 11v6M14 11v6"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></symbol>
+  <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.5"/><path d="M6 18h6"/><rect x="17" y="8" width="5" height="12" rx="1"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5v.01"/></symbol>
+  <symbol id="i-logout" viewBox="0 0 24 24"><path d="M15 4h4a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-4M10 16l-4-4 4-4M6 12h10"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3l10 18H2z"/><path d="M12 10v4M12 17.5v.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+</svg>
+
+<!-- ===== Product Surface (exact newui/main.html shell) ===== -->
+<header class="top">
+  <a class="wordmark" href="#sms" id="brandLink">4G Mi<b>Fi</b></a>
+  <span class="spacer"></span>
+  <div class="pills" id="pills"></div>
+  <div class="seg hide-m" id="langSeg"></div>
+  <button class="icon-btn hide-m" id="themeBtn" type="button" aria-label="Theme"></button>
+  <button class="icon-btn hide-m" id="logoutBtn" type="button" aria-label="Sign out"></button>
+</header>
+<div class="layout">
+  <nav class="side" id="side" aria-label="Main"></nav>
+  <main class="view" id="view" tabindex="-1"></main>
+</div>
+<nav class="tabbar" id="tabbar" aria-label="Main"></nav>
+<div id="sheetRoot"></div>
+<div id="modalRoot"></div>
+<div id="toasts" class="toasts" aria-live="polite"></div>
+
+<!-- ===== Presentation Shell (outside the product surface; annotations OFF by default) ===== -->
+<div class="proto-panel" id="annPanel" hidden role="dialog" aria-label="Mockup annotations">
+  <h3><span>Mockup Annotations</span><button type="button" id="annClose" style="border:0;background:none;color:#cbd7e3;cursor:pointer;font-size:15px" aria-label="Close">×</button></h3>
+  <h4>Fidelity Basis</h4>
+  <p>Cloned from <code>newui/main.html</code> + <code>newui/css/nui.css</code> (locked to <code>newui</code>'s real light theme, sticky header, sidebar ≥ 821 px, 5-tab mobile bar + More sheet ≤ 820 px) with the net-new <code>#sms</code> surface composed from <code>newui</code> tokens and components.</p>
+  <h4>Invented Components (Not in <code>newui/</code> Yet)</h4>
+  <ul>
+    <li><b>Nav unread badges:</b> <code>Messages</code> sidebar badge, <code>More</code> bottom-tab corner badge + sheet item, and clickable header SMS unread pill.</li>
+    <li><b>SMS master-detail shell</b> (<code>.sms-shell</code>): 330 px thread list + conversation pane on desktop; single-pane drill-down with Back button ≤ 900 px.</li>
+    <li><b>Conversation bubbles &amp; actions:</b> incoming/outgoing/failed states, Copy, Mark read/unread, Retry, and Delete modals.</li>
+    <li><b>Composer &amp; live multipart counter:</b> 3GPP GSM-7 (160/153) vs Unicode UTF-16 (70/67) segment calculation + pre-fill-only carrier shortcode chips.</li>
+    <li><b>No-SIM empty state:</b> <i>"Insert a SIM to use messaging"</i> card (switchable via the floating shell dock).</li>
+    <li><b>New inline SVG icons:</b> <code>sms</code>, <code>send</code>, <code>trash</code>, <code>mail</code>, <code>back</code>.</li>
+  </ul>
+  <h4>Stubbed / Omitted &amp; Substituted</h4>
+  <ul>
+    <li>Other sidebar/tab destinations (<code>Overview</code>, <code>Mobile network</code>, <code>SIM card</code>, <code>Wi-Fi</code>, <code>Devices</code>, <code>Device</code>, <code>Admin password</code>, <code>Help</code>), Sign out, and the header theme button are stubbed so the mock stays focused on SMS in <code>newui</code>'s real light theme.</li>
+    <li><code>funcNo 3401–3405</code> sidecar responses are simulated in-memory with realistic sample threads.</li>
+    <li>Uses <code>newui</code>'s real native system-font stack and inline SVG sprite (zero external requests).</li>
+  </ul>
+</div>
+<div class="proto-dock" role="toolbar" aria-label="Mockup controls">
+  <button type="button" id="simReadyBtn" class="on">SIM Ready</button>
+  <button type="button" id="simAbsentBtn">No SIM</button>
+  <span class="sep" aria-hidden="true"></span>
+  <button type="button" id="annToggle" aria-pressed="false">ⓘ Annotations</button>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- i18n (cloned from newui/js/nui/i18n.js + new SMS strings) ---------- */
+  var ZH = {
+    'Overview': '概览', 'Connection': '连接', 'Mobile network': '移动网络', 'SIM card': 'SIM 卡',
+    'Messages': '短信', 'Wi-Fi': 'Wi-Fi', 'Wi-Fi network': 'Wi-Fi 网络', 'Connected devices': '已连接设备',
+    'Devices': '设备', 'System': '系统', 'Device': '设备', 'Admin password': '管理员密码', 'Help': '帮助',
+    'More': '更多', 'Network': '网络', 'Online': '在线', 'Offline': '离线', 'No signal': '无信号',
+    'Signal': '信号', 'Battery': '电池', 'Language': '语言', 'Sign out': '退出登录', 'Refresh': '刷新',
+    'Cancel': '取消', 'Delete': '删除', 'Copy': '复制', 'Copied': '已复制', 'Send': '发送',
+    'Sending…': '正在发送…', 'Retry': '重试', 'Back': '返回', 'All': '全部', 'Unread': '未读',
+    'New message': '新建短信', 'To': '收件人', 'Message': '内容',
+    'Read and send SMS on your hotspot SIM.': '在热点 SIM 卡上收发短信。',
+    'Carrier shortcodes': '运营商快捷指令', 'Tap to pre-fill': '点击预填',
+    'Mark read': '标为已读', 'Mark unread': '标为未读', 'Mark all read': '全部标为已读',
+    'Delete message?': '删除此短信？', 'Delete conversation?': '删除整个会话？',
+    'This permanently removes the message from the hotspot.': '这将从热点中永久删除此短信。',
+    'This permanently removes all messages in this conversation.': '这将永久删除此会话中的所有短信。',
+    'Message deleted': '短信已删除', 'Conversation deleted': '会话已删除', 'Message sent': '短信已发送',
+    'Replies aren\'t supported for this sender.': '此发件人不支持回复。',
+    'Insert a SIM to use messaging': '请插入 SIM 卡以使用短信功能',
+    'Power off the hotspot, insert a SIM, then turn it back on. Wi-Fi and these settings keep working without one.': '请关闭热点，插入 SIM 卡后再开机。没有 SIM 卡时 Wi-Fi 和这些设置仍可使用。',
+    'Check SIM card': '查看 SIM 卡', 'No messages yet.': '暂无短信。',
+    'No unread messages.': '没有未读短信。',
+    'Enter a phone number or carrier shortcode (e.g. +15550199 or 888).': '请输入手机号或运营商短号（如 +15550199 或 888）。',
+    'Enter a message (1–480 characters).': '请输入短信内容（1–480 个字符）。',
+    'Sent': '已发送', 'Failed · No service': '发送失败 · 无服务', 'Updated just now': '刚刚更新',
+    'Select a conversation or start a new message.': '选择一个会话或新建短信。',
+    'Unicode': 'Unicode', 'Multipart': '长短信',
+    'Type a reply…': '输入回复内容…', 'Type your message…': '输入短信内容…'
+  };
+  var lang = 'en';
+  function t(s) { return (lang === 'zh' && ZH[s]) || s; }
+
+  /* ---------- DOM & UI helpers (cloned from newui/js/nui/ui.js) ---------- */
+  var D = document;
+  function $(s, r) { return (r || D).querySelector(s); }
+  function $$(s, r) { return Array.prototype.slice.call((r || D).querySelectorAll(s)); }
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function icon(n, cls) {
+    return '<svg class="i' + (cls ? ' ' + cls : '') + '" aria-hidden="true"><use xlink:href="#i-' + n + '" href="#i-' + n + '"/></svg>';
+  }
+  function bars(n, of) {
+    var h = '<span class="bars" aria-label="' + n + '/' + of + '">';
+    for (var i = 1; i <= of; i++) h += '<i class="' + (i <= n ? 'on' : '') + '"></i>';
+    return h + '</span>';
+  }
+  function toast(msg, bad) {
+    var box = $('#toasts'), el = D.createElement('div');
+    el.className = 'toast' + (bad ? ' bad' : '');
+    el.innerHTML = icon(bad ? 'x' : 'check') + '<span>' + esc(msg) + '</span>';
+    box.appendChild(el);
+    setTimeout(function () { el.remove(); }, bad ? 4000 : 2400);
+  }
+  function copyText(text) {
+    var ok = false;
+    try {
+      var ta = D.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:-1000px;opacity:0'; D.body.appendChild(ta); ta.select();
+      ok = D.execCommand('copy'); ta.remove();
+    } catch (e) {}
+    if (!ok && navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(text).then(function () { toast(t('Copied')); }, function () { toast(t('Copied')); });
+      return;
+    }
+    toast(t('Copied'));
+  }
+  function confirmModal(title, body, okLabel, danger) {
+    return new Promise(function (resolve) {
+      var root = $('#modalRoot');
+      root.innerHTML = '<div class="modal-bg"><div class="modal" role="dialog" aria-modal="true"><h2>' + esc(title) + '</h2><p>' + esc(body) + '</p>' +
+        '<div class="acts"><button type="button" class="btn ghost" data-x>' + esc(t('Cancel')) + '</button>' +
+        '<button type="button" class="btn' + (danger ? ' danger' : '') + '" data-ok>' + esc(okLabel) + '</button></div></div></div>';
+      function done(v) { root.innerHTML = ''; resolve(v); }
+      $('[data-x]', root).onclick = function () { done(false); };
+      $('[data-ok]', root).onclick = function () { done(true); };
+      $('.modal-bg', root).onclick = function (e) { if (e.target === e.currentTarget) done(false); };
+    });
+  }
+
+  /* ---------- 3GPP TS 23.038 GSM-7 vs UCS-2 UTF-16 segment calculator ---------- */
+  var GSM7_BASIC = '@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !"#¤%&\'()*+,-./0123456789:;<=>?¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà';
+  var GSM7_EXT = '^{}\\[~]|€';
+  function smsMetrics(str) {
+    var text = String(str || '');
+    var unicode = false, septets = 0;
+    for (var i = 0; i < text.length; i++) {
+      var ch = text.charAt(i);
+      if (GSM7_BASIC.indexOf(ch) >= 0) septets += 1;
+      else if (GSM7_EXT.indexOf(ch) >= 0) septets += 2;
+      else { unicode = true; break; }
+    }
+    var units = unicode ? text.length : septets;
+    var singleMax = unicode ? 70 : 160;
+    var multiMax = unicode ? 67 : 153;
+    var parts = units === 0 ? 1 : (units <= singleMax ? 1 : Math.ceil(units / multiMax));
+    var cap = parts === 1 ? singleMax : parts * multiMax;
+    return { chars: text.length, units: units, cap: cap, parts: parts, unicode: unicode, overHardCap: text.length > 480 };
+  }
+  function isValidDest(s) { return /^\+?[0-9*#]{3,20}$/.test(String(s || '').trim()); }
+
+  /* ---------- Realistic sample inbox data ---------- */
+  var SHORTCODES = [
+    { label: 'Balance', to: '888', body: 'BAL' },
+    { label: 'Data left', to: '888', body: 'DATA' },
+    { label: 'My number', to: '*144#', body: 'NUM' }
+  ];
+
+  function freshThreads() {
+    var now = Date.now(), min = 60000, hr = 3600000, day = 86400000;
+    return [
+      {
+        id: 1, address: '8888',
+        messages: [
+          { id: 101, type: 1, read: 1, date: now - 2 * day, body: 'Welcome to Demo Mobile 4G. Text BAL to 888 anytime to check your balance.' },
+          { id: 102, type: 1, read: 0, date: now - 2 * min, body: 'Your verification code is 482910. Valid for 10 minutes. Do not share this code with anyone.' }
+        ]
+      },
+      {
+        id: 2, address: 'Carrier-Info',
+        messages: [
+          { id: 201, type: 1, read: 0, date: now - 18 * min, body: '4G Data Alert: 4.2 GB remaining of your 10 GB travel pass (renews Dec 15). Reply BAL to 888 for details.' }
+        ]
+      },
+      {
+        id: 3, address: '+15550199',
+        messages: [
+          { id: 301, type: 1, read: 1, date: now - 5 * hr, body: 'Hey! Did the portable 4G hotspot pick up LTE at the hotel?' },
+          { id: 302, type: 2, read: 1, date: now - 4.8 * hr, body: 'Yes! Getting 4/5 bars on LTE Band 3 right next to the window — both the laptop and phone are connected cleanly and speeds are solid even with multiple tabs open. Let me know when you arrive!' },
+          { id: 303, type: 5, read: 1, date: now - 3 * hr, body: 'Meet in the lobby at 7pm?', errorName: 'NO_SERVICE' },
+          { id: 304, type: 2, read: 1, date: now - 2.9 * hr, body: 'Meet in the lobby at 7pm?' },
+          { id: 305, type: 1, read: 1, date: now - 2.5 * hr, body: 'Sounds good, see you at 7!' }
+        ]
+      },
+      {
+        id: 4, address: 'VIVO-INFO',
+        messages: [
+          { id: 401, type: 1, read: 1, date: now - 1.2 * day, body: '流量提醒：本月已用 5.8 GB，剩余 4.2 GB。如需叠加包请发送 DATA 至 888。' }
+        ]
+      }
+    ];
+  }
+
+  /* ---------- State ---------- */
+  var state = {
+    simReady: true,
+    annotations: false,
+    filter: 'all',          // 'all' | 'unread'
+    mode: 'thread',         // 'thread' | 'compose'
+    mobileView: 'list',     // 'list' | 'detail' | 'compose'
+    activeThreadId: 3,      // open multi-message conversation on desktop so inbox unread badges stay visible at load
+    nextMsgId: 900,
+    nextThreadId: 50,
+    threads: freshThreads(),
+    sending: false,
+    replyDrafts: {},
+    composeTo: '',
+    composeBody: ''
+  };
+
+  var ROUTES = [
+    { id: 'home', icon: 'home', label: 'Overview', tab: 'Overview' },
+    { id: 'mobile', icon: 'signal', label: 'Mobile network', group: 'Connection', tab: 'Network' },
+    { id: 'sim', icon: 'sim', label: 'SIM card', group: 'Connection' },
+    { id: 'sms', icon: 'sms', label: 'Messages', group: 'Connection' },
+    { id: 'wifi', icon: 'wifi', label: 'Wi-Fi network', group: 'Wi-Fi', tab: 'Wi-Fi' },
+    { id: 'devices', icon: 'devices', label: 'Connected devices', group: 'Wi-Fi', tab: 'Devices' },
+    { id: 'device', icon: 'chip', label: 'Device', group: 'System' },
+    { id: 'password', icon: 'lock', label: 'Admin password', group: 'System' },
+    { id: 'help', icon: 'help', label: 'Help', group: 'System' }
+  ];
+
+  function unreadInThread(th) { return th.messages.filter(function (m) { return m.type === 1 && m.read === 0; }).length; }
+  function totalUnread() { return state.simReady ? state.threads.reduce(function (acc, th) { return acc + unreadInThread(th); }, 0) : 0; }
+  function lastMsg(th) { return th.messages[th.messages.length - 1]; }
+  function sortedThreads() {
+    return state.threads.slice().sort(function (a, b) {
+      return ((lastMsg(b) && lastMsg(b).date) || 0) - ((lastMsg(a) && lastMsg(a).date) || 0);
+    });
+  }
+  function fmtTime(ts) {
+    if (!ts) return '';
+    var diff = Math.max(0, Date.now() - ts);
+    if (diff < 60000) return 'now';
+    if (diff < 3600000) return Math.round(diff / 60000) + 'm';
+    if (diff < 86400000) {
+      var d = new Date(ts);
+      return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    }
+    var days = Math.round(diff / 86400000);
+    return days === 1 ? '1d' : days + 'd';
+  }
+  function fmtClock(ts) {
+    var d = new Date(ts);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  /* ---------- Header & Nav Chrome (cloned from newui/js/nui/app.js) ---------- */
+  function badge(id) {
+    if (id === 'sms') {
+      var u = totalUnread();
+      return u > 0 ? '<span class="badge" id="navSmsBadge">' + (u > 99 ? '99+' : u) + '</span>' : '';
+    }
+    if (id === 'devices') return '<span class="badge">5</span>';
+    if (id === 'password') return '<span class="badge bad">!</span>';
+    return '';
+  }
+
+  function renderChrome() {
+    var u = totalUnread();
+    var ready = state.simReady;
+
+    var ph = '';
+    if (u > 0) {
+      ph += '<button type="button" class="pill brand" id="hdrSmsPill" data-ann="Invented · Header SMS badge" title="' + esc(t('Messages')) + '">' + icon('sms') + (u > 99 ? '99+' : u) + '</button>';
+    }
+    ph += '<span class="pill' + (ready ? '' : ' bad') + '">' + bars(ready ? 4 : 0, 5) + esc(ready ? 'LTE' : t('No signal')) + '</span>';
+    if (ready) ph += '<span class="pill hide-m">Demo Mobile</span>';
+    ph += '<span class="pill hide-m ' + (ready ? 'ok' : '') + '"><span class="dot"></span>' + esc(ready ? t('Online') : t('Offline')) + '</span>';
+    ph += '<span class="pill" title="' + esc(t('Battery')) + '"><span class="batt"><span class="shell"><span class="lvl" style="width:75%"></span></span></span></span>';
+    $('#pills').innerHTML = ph;
+    var hdrPill = $('#hdrSmsPill');
+    if (hdrPill) hdrPill.onclick = function () {
+      state.filter = 'unread'; state.mode = 'thread'; state.mobileView = 'list';
+      renderAll();
+    };
+
+    $('#langSeg').innerHTML = '<button type="button" data-l="en" class="' + (lang === 'en' ? 'on' : '') + '">EN</button><button type="button" data-l="zh" class="' + (lang === 'zh' ? 'on' : '') + '">中文</button>';
+    $$('[data-l]', $('#langSeg')).forEach(function (b) {
+      b.onclick = function () { lang = b.getAttribute('data-l'); D.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'; renderAll(); };
+    });
+    $('#themeBtn').innerHTML = icon('sun');
+    $('#themeBtn').title = 'Light';
+    $('#themeBtn').onclick = function () {};
+    $('#logoutBtn').innerHTML = icon('logout');
+    $('#logoutBtn').title = t('Sign out');
+    $('#logoutBtn').onclick = function () {};
+
+    var side = '', grp = null;
+    ROUTES.forEach(function (r) {
+      if (r.group && r.group !== grp) { grp = r.group; side += '<div class="nav-group">' + esc(t(grp)) + '</div>'; }
+      var ann = r.id === 'sms' ? ' data-ann="Invented · Nav + badge"' : '';
+      side += '<a class="nav-item' + (r.id === 'sms' ? ' on' : '') + '" href="#' + r.id + '" data-r="' + r.id + '"' + ann + '>' + icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
+    });
+    $('#side').innerHTML = side;
+    $$('[data-r]', $('#side')).forEach(function (a) {
+      a.onclick = function (e) {
+        e.preventDefault();
+        if (a.getAttribute('data-r') === 'sms') { state.mode = 'thread'; state.mobileView = 'list'; renderAll(); }
+      };
+    });
+
+    var tb = '';
+    ROUTES.filter(function (r) { return r.tab; }).forEach(function (r) {
+      tb += '<button type="button" data-tab-r="' + r.id + '">' + icon(r.icon) + '<span>' + esc(t(r.tab)) + '</span></button>';
+    });
+    tb += '<button type="button" id="moreBtn" class="on">' + icon('more') + '<span>' + esc(t('More')) + '</span>' +
+      (u > 0 ? '<span class="tab-badge" id="tabSmsBadge">' + (u > 99 ? '99+' : u) + '</span>' : '') + '</button>';
+    $('#tabbar').innerHTML = tb;
+    $('#moreBtn').onclick = openSheet;
+  }
+
+  function openSheet() {
+    var root = $('#sheetRoot');
+    var h = '<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-label="' + esc(t('More')) + '"><div class="grab"></div>';
+    var sheetRoutes = [ROUTES[3], ROUTES[2], ROUTES[6], ROUTES[7], ROUTES[8]];
+    sheetRoutes.forEach(function (r) {
+      h += '<a class="nav-item' + (r.id === 'sms' ? ' on' : '') + '" href="#' + r.id + '" data-sheet-r="' + r.id + '">' + icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
+    });
+    h += '<div class="row" style="padding:10px 10px 4px;justify-content:space-between"><span class="muted">' + esc(t('Language')) + '</span><div class="seg">' +
+      '<button type="button" data-sl="en" class="' + (lang === 'en' ? 'on' : '') + '">EN</button><button type="button" data-sl="zh" class="' + (lang === 'zh' ? 'on' : '') + '">中文</button></div></div>';
+    h += '<button class="nav-item" type="button" data-close>' + icon('logout') + '<span>' + esc(t('Sign out')) + '</span></button></div>';
+    root.innerHTML = h;
+    $$('[data-close]', root).forEach(function (x) { x.onclick = function () { root.innerHTML = ''; }; });
+    $$('[data-sheet-r]', root).forEach(function (a) {
+      a.onclick = function (e) {
+        e.preventDefault(); root.innerHTML = '';
+        if (a.getAttribute('data-sheet-r') === 'sms') { state.mode = 'thread'; state.mobileView = 'list'; renderAll(); }
+      };
+    });
+    $$('[data-sl]', root).forEach(function (b) { b.onclick = function () { lang = b.getAttribute('data-sl'); root.innerHTML = ''; renderAll(); }; });
+  }
+
+  /* ---------- Main SMS Surface ---------- */
+  function renderView() {
+    var view = $('#view');
+    var ready = state.simReady;
+    var unreadAll = totalUnread();
+
+    var headerHtml =
+      '<div class="page-h"><div><h1>' + esc(t('Messages')) + '</h1><p>' + esc(t('Read and send SMS on your hotspot SIM.')) + '</p></div>' +
+      '<div class="row">' +
+      '<span class="muted hide-m" style="font-size:13px">' + esc(t('Updated just now')) + '</span>' +
+      '<button type="button" class="btn ghost sm" id="refreshBtn">' + icon('restart') + esc(t('Refresh')) + '</button>' +
+      '<button type="button" class="btn sm" id="newMsgBtn"' + (ready ? '' : ' disabled') + '>' + icon('plus') + esc(t('New message')) + '</button>' +
+      '</div></div>';
+
+    /* Empty state: No SIM */
+    if (!ready) {
+      view.innerHTML = headerHtml +
+        '<section class="card" data-ann="Invented · No-SIM empty state"><div class="empty">' +
+        '<div class="ring warn">' + icon('sim') + '</div>' +
+        '<h2 style="font-size:18px;color:var(--ink);margin-bottom:6px">' + esc(t('Insert a SIM to use messaging')) + '</h2>' +
+        '<p style="max-width:400px;margin:0 auto 16px;color:var(--ink-2)">' + esc(t('Power off the hotspot, insert a SIM, then turn it back on. Wi-Fi and these settings keep working without one.')) + '</p>' +
+        '<button type="button" class="btn ghost" id="checkSimBtn">' + icon('sim') + esc(t('Check SIM card')) + '</button>' +
+        '</div></section>';
+      bindTopButtons();
+      return;
+    }
+
+    if (state.threads.length === 0 && state.mode !== 'compose') {
+      view.innerHTML = headerHtml +
+        '<section class="card"><div class="empty">' +
+        '<div class="ring brand">' + icon('sms') + '</div>' +
+        '<h2 style="font-size:18px;color:var(--ink);margin-bottom:6px">' + esc(t('No messages yet.')) + '</h2>' +
+        '<p style="max-width:380px;margin:0 auto 16px;color:var(--ink-2)">' + esc(t('Read and send SMS on your hotspot SIM.')) + '</p>' +
+        '<button type="button" class="btn" id="emptyComposeBtn">' + icon('plus') + esc(t('New message')) + '</button>' +
+        '</div></section>';
+      bindTopButtons();
+      $('#emptyComposeBtn', view).onclick = openCompose;
+      return;
+    }
+
+    var allThreads = sortedThreads();
+    var shown = state.filter === 'unread' ? allThreads.filter(function (th) { return unreadInThread(th) > 0; }) : allThreads;
+
+    var listHtml = '<section class="card sms-list-card" data-ann="Invented · Thread list">' +
+      '<div class="tabs" role="tablist">' +
+      '<button type="button" role="tab" data-f="all" class="' + (state.filter === 'all' ? 'on' : '') + '">' + esc(t('All')) + '<span class="n">' + allThreads.length + '</span></button>' +
+      '<button type="button" role="tab" data-f="unread" class="' + (state.filter === 'unread' ? 'on' : '') + '">' + esc(t('Unread')) + '<span class="n">' + unreadAll + '</span></button>' +
+      (unreadAll > 0 ? '<button type="button" class="btn ghost xs" id="markAllBtn" style="margin-left:auto;align-self:center;border-bottom:none">' + esc(t('Mark all read')) + '</button>' : '') +
+      '</div>';
+
+    if (shown.length === 0) {
+      listHtml += '<div class="empty">' + esc(state.filter === 'unread' ? t('No unread messages.') : t('No messages yet.')) + '</div>';
+    } else {
+      listHtml += '<div role="list">' + shown.map(function (th) {
+        var lm = lastMsg(th), u = unreadInThread(th), hasErr = th.messages.some(function (m) { return m.type === 5; });
+        var active = state.mode === 'thread' && state.activeThreadId === th.id;
+        var initials = th.address.replace(/[^A-Za-z0-9]/g, '').slice(0, 2).toUpperCase() || '#';
+        return '<button type="button" role="listitem" class="sms-thread-row' + (u > 0 ? ' unread' : '') + (active ? ' on' : '') + '" data-tid="' + th.id + '">' +
+          '<div class="av">' + esc(initials) + (u > 0 ? '<span class="sms-dot" aria-label="Unread"></span>' : '') + '</div>' +
+          '<div class="grow">' +
+            '<div class="sms-t-top"><span class="sms-t-addr">' + esc(th.address) + '</span><span class="sms-t-time">' + esc(fmtTime(lm && lm.date)) + '</span></div>' +
+            '<div class="sms-t-snip">' + (lm && lm.type === 2 ? 'You: ' : '') + esc(lm ? lm.body : '') + '</div>' +
+            '<div class="sms-t-meta">' +
+              (u > 0 ? '<span class="chip me">' + u + ' ' + esc(t('Unread')) + '</span>' : '') +
+              (hasErr ? '<span class="chip b">' + esc(t('Failed · No service')) + '</span>' : '') +
+              (!isValidDest(th.address) ? '<span class="chip n">Info</span>' : '') +
+            '</div>' +
+          '</div></button>';
+      }).join('') + '</div>';
+    }
+    listHtml += '</section>';
+
+    var rightHtml = '';
+    if (state.mode === 'compose') {
+      rightHtml = renderComposePane();
+    } else {
+      var activeTh = state.threads.filter(function (th) { return th.id === state.activeThreadId; })[0] || shown[0] || null;
+      if (activeTh) state.activeThreadId = activeTh.id;
+      rightHtml = activeTh ? renderThreadPane(activeTh) :
+        '<section class="card sms-detail-card"><div class="empty" style="margin:auto">' + esc(t('Select a conversation or start a new message.')) + '</div></section>';
+    }
+
+    view.innerHTML = headerHtml +
+      '<div class="sms-shell" data-mobile-view="' + esc(state.mobileView) + '">' + listHtml + rightHtml + '</div>';
+
+    bindTopButtons();
+    bindListAndDetail();
+  }
+
+  function renderThreadPane(th) {
+    var u = unreadInThread(th);
+    var replyable = isValidDest(th.address);
+    var draft = state.replyDrafts[th.id] || '';
+    var met = smsMetrics(draft);
+
+    var h = '<section class="card sms-detail-card" data-ann="Invented · Conversation + reply">' +
+      '<div class="sms-d-head">' +
+        '<button type="button" class="icon-btn back-btn" id="backBtn" aria-label="' + esc(t('Back')) + '">' + icon('back') + '</button>' +
+        '<div class="grow"><div class="sms-d-title">' + esc(th.address) + '</div>' +
+        '<div class="sms-d-sub">' + th.messages.length + ' SMS' + (u > 0 ? ' · ' + u + ' ' + esc(t('Unread')) : '') + '</div></div>' +
+        (u > 0 ? '<button type="button" class="btn ghost sm" id="markThreadReadBtn">' + icon('check') + esc(t('Mark read')) + '</button>' : '') +
+        '<button type="button" class="icon-btn" id="delThreadBtn" title="' + esc(t('Delete conversation?')) + '" aria-label="' + esc(t('Delete')) + '">' + icon('trash') + '</button>' +
+      '</div>';
+
+    h += '<div class="sms-msgs" id="msgScroll">' + th.messages.map(function (m) {
+      var dir = m.type === 1 ? 'in' : 'out';
+      var isUnread = m.type === 1 && m.read === 0;
+      var isFailed = m.type === 5;
+      var mParts = smsMetrics(m.body).parts;
+      return '<div class="sms-msg ' + dir + (isUnread ? ' unread' : '') + (isFailed ? ' failed' : '') + '">' +
+        '<div class="sms-bubble">' + esc(m.body) + '</div>' +
+        '<div class="sms-m-foot">' +
+          '<span>' + esc(fmtClock(m.date)) + '</span>' +
+          (mParts > 1 ? '<span class="chip n">' + mParts + ' SMS</span>' : '') +
+          (m.type === 2 ? '<span>· ' + esc(t('Sent')) + ' ✓</span>' : '') +
+          (isFailed ? '<span class="err">· ' + esc(t('Failed · No service')) + '</span>' : '') +
+          '<span class="sms-m-acts">' +
+            '<button type="button" data-copy="' + m.id + '">' + icon('copy') + esc(t('Copy')) + '</button>' +
+            (m.type === 1 ? '<button type="button" data-togread="' + m.id + '">' + icon('mail') + esc(isUnread ? t('Mark read') : t('Mark unread')) + '</button>' : '') +
+            (isFailed ? '<button type="button" data-retry="' + m.id + '">' + icon('restart') + esc(t('Retry')) + '</button>' : '') +
+            '<button type="button" class="red" data-delmsg="' + m.id + '">' + icon('trash') + esc(t('Delete')) + '</button>' +
+          '</span>' +
+        '</div></div>';
+    }).join('') + '</div>';
+
+    if (!replyable) {
+      h += '<div class="sms-noreply">' + icon('info') + '<span>' + esc(t('Replies aren\'t supported for this sender.')) + '</span></div>';
+    } else {
+      h += '<div class="sms-reply-bar">' +
+        '<textarea class="inp" id="replyIn" maxlength="520" placeholder="' + esc(t('Type a reply…')) + '">' + esc(draft) + '</textarea>' +
+        '<div class="sms-counter">' +
+          '<span class="sms-seg-pill' + (met.overHardCap ? ' bad' : (met.parts > 1 || met.unicode ? ' warn' : '')) + '" id="replyMeter">' + renderMeterText(met) + '</span>' +
+          '<button type="button" class="btn sm" id="replySendBtn"' + (state.sending || !draft.trim() || met.overHardCap ? ' disabled' : '') + '>' +
+            (state.sending ? '<span class="spin"></span>' + esc(t('Sending…')) : icon('send') + esc(t('Send'))) +
+          '</button>' +
+        '</div></div>';
+    }
+    return h + '</section>';
+  }
+
+  function renderComposePane() {
+    var met = smsMetrics(state.composeBody);
+    return '<section class="card sms-detail-card" data-ann="Invented · Compose + multipart">' +
+      '<div class="sms-d-head">' +
+        '<button type="button" class="icon-btn back-btn" id="backBtn" aria-label="' + esc(t('Back')) + '">' + icon('back') + '</button>' +
+        '<div class="grow"><div class="sms-d-title">' + esc(t('New message')) + '</div></div>' +
+        '<button type="button" class="btn ghost sm" id="cancelComposeBtn">' + esc(t('Cancel')) + '</button>' +
+      '</div>' +
+      '<div class="sms-compose-pad">' +
+        '<div style="font-size:12.5px;color:var(--ink-2);margin-bottom:6px;font-weight:600">' + esc(t('Carrier shortcodes')) + ' <span class="muted" style="font-weight:400">(' + esc(t('Tap to pre-fill')) + ')</span></div>' +
+        '<div class="sms-shortcodes">' + SHORTCODES.map(function (sc, i) {
+          return '<button type="button" class="sms-sc-chip" data-sc="' + i + '">' + esc(sc.label) + ' <small>' + esc(sc.body + ' → ' + sc.to) + '</small></button>';
+        }).join('') + '</div>' +
+        '<label class="field"><span>' + esc(t('To')) + '</span>' +
+          '<input class="inp mono" id="cmpTo" inputmode="tel" placeholder="+15550199 or 888" value="' + esc(state.composeTo) + '">' +
+          '<small>' + esc(t('Enter a phone number or carrier shortcode (e.g. +15550199 or 888).')) + '</small>' +
+        '</label>' +
+        '<label class="field"><span>' + esc(t('Message')) + '</span>' +
+          '<textarea class="inp" id="cmpBody" style="min-height:130px" maxlength="520" placeholder="' + esc(t('Type your message…')) + '">' + esc(state.composeBody) + '</textarea>' +
+        '</label>' +
+        '<div class="sms-counter">' +
+          '<span class="sms-seg-pill' + (met.overHardCap ? ' bad' : (met.parts > 1 || met.unicode ? ' warn' : '')) + '" id="cmpMeter">' + renderMeterText(met) + '</span>' +
+          '<button type="button" class="btn" id="cmpSendBtn"' + (state.sending || met.overHardCap ? ' disabled' : '') + '>' +
+            (state.sending ? '<span class="spin"></span>' + esc(t('Sending…')) : icon('send') + esc(t('Send'))) +
+          '</button>' +
+        '</div>' +
+      '</div></section>';
+  }
+
+  function renderMeterText(met) {
+    var enc = met.unicode ? t('Unicode') + ' (UTF-16)' : 'GSM-7';
+    var base = met.units + ' / ' + met.cap + ' · ' + met.parts + ' SMS';
+    if (met.parts > 1) base += ' · ' + t('Multipart');
+    base += ' (' + enc + ')';
+    if (met.overHardCap) base += ' — max 480 chars';
+    return esc(base);
+  }
+
+  function bindTopButtons() {
+    var rf = $('#refreshBtn'); if (rf) rf.onclick = function () { toast(t('Updated just now')); renderAll(); };
+    var nm = $('#newMsgBtn'); if (nm) nm.onclick = openCompose;
+  }
+
+  function openCompose() {
+    if (!state.simReady) return;
+    state.mode = 'compose';
+    state.mobileView = 'compose';
+    renderAll();
+    var inp = $('#cmpTo'); if (inp) inp.focus();
+  }
+
+  function bindListAndDetail() {
+    var view = $('#view');
+    $$('[data-f]', view).forEach(function (b) {
+      b.onclick = function () { state.filter = b.getAttribute('data-f'); renderAll(); };
+    });
+    var ma = $('#markAllBtn', view);
+    if (ma) ma.onclick = function () {
+      state.threads.forEach(function (th) { th.messages.forEach(function (m) { m.read = 1; }); });
+      toast(t('Mark all read')); renderAll();
+    };
+    $$('[data-tid]', view).forEach(function (b) {
+      b.onclick = function () {
+        var tid = parseInt(b.getAttribute('data-tid'), 10);
+        state.activeThreadId = tid; state.mode = 'thread'; state.mobileView = 'detail';
+        var th = state.threads.filter(function (x) { return x.id === tid; })[0];
+        if (th) th.messages.forEach(function (m) { if (m.type === 1) m.read = 1; });
+        renderAll();
+        var sc = $('#msgScroll'); if (sc) sc.scrollTop = sc.scrollHeight;
+      };
+    });
+
+    var back = $('#backBtn', view);
+    if (back) back.onclick = function () { state.mode = 'thread'; state.mobileView = 'list'; renderAll(); };
+    var cancelCmp = $('#cancelComposeBtn', view);
+    if (cancelCmp) cancelCmp.onclick = function () { state.mode = 'thread'; state.mobileView = 'list'; renderAll(); };
+
+    var mtr = $('#markThreadReadBtn', view);
+    if (mtr) mtr.onclick = function () {
+      var th = currentThread(); if (!th) return;
+      th.messages.forEach(function (m) { if (m.type === 1) m.read = 1; });
+      renderAll();
+    };
+    var delTh = $('#delThreadBtn', view);
+    if (delTh) delTh.onclick = function () {
+      var th = currentThread(); if (!th) return;
+      confirmModal(t('Delete conversation?'), t('This permanently removes all messages in this conversation.'), t('Delete'), true).then(function (ok) {
+        if (!ok) return;
+        state.threads = state.threads.filter(function (x) { return x.id !== th.id; });
+        state.activeThreadId = state.threads[0] ? state.threads[0].id : null;
+        state.mobileView = 'list';
+        toast(t('Conversation deleted')); renderAll();
+      });
+    };
+
+    $$('[data-copy]', view).forEach(function (b) {
+      b.onclick = function () { var m = findMsg(+b.getAttribute('data-copy')); if (m) copyText(m.body); };
+    });
+    $$('[data-togread]', view).forEach(function (b) {
+      b.onclick = function () {
+        var m = findMsg(+b.getAttribute('data-togread')); if (!m) return;
+        m.read = m.read ? 0 : 1; renderAll();
+      };
+    });
+    $$('[data-retry]', view).forEach(function (b) {
+      b.onclick = function () {
+        var th = currentThread(), m = findMsg(+b.getAttribute('data-retry'));
+        if (!th || !m) return;
+        m.type = 2; m.date = Date.now(); delete m.errorName;
+        toast(t('Message sent')); renderAll();
+      };
+    });
+    $$('[data-delmsg]', view).forEach(function (b) {
+      b.onclick = function () {
+        var mid = +b.getAttribute('data-delmsg'), th = currentThread(); if (!th) return;
+        confirmModal(t('Delete message?'), t('This permanently removes the message from the hotspot.'), t('Delete'), true).then(function (ok) {
+          if (!ok) return;
+          th.messages = th.messages.filter(function (x) { return x.id !== mid; });
+          if (th.messages.length === 0) {
+            state.threads = state.threads.filter(function (x) { return x.id !== th.id; });
+            state.activeThreadId = state.threads[0] ? state.threads[0].id : null;
+            state.mobileView = 'list';
+          }
+          toast(t('Message deleted')); renderAll();
+        });
+      };
+    });
+
+    var rIn = $('#replyIn', view), rSend = $('#replySendBtn', view);
+    if (rIn && rSend) {
+      rIn.oninput = function () {
+        var th = currentThread(); if (!th) return;
+        state.replyDrafts[th.id] = rIn.value;
+        var met = smsMetrics(rIn.value);
+        var mEl = $('#replyMeter', view);
+        mEl.className = 'sms-seg-pill' + (met.overHardCap ? ' bad' : (met.parts > 1 || met.unicode ? ' warn' : ''));
+        mEl.innerHTML = renderMeterText(met);
+        rSend.disabled = state.sending || !rIn.value.trim() || met.overHardCap;
+      };
+      rSend.onclick = function () {
+        var th = currentThread(); if (!th) return;
+        sendSms(th.address, rIn.value.trim(), function () { state.replyDrafts[th.id] = ''; });
+      };
+    }
+
+    var cTo = $('#cmpTo', view), cBody = $('#cmpBody', view), cSend = $('#cmpSendBtn', view);
+    if (cTo && cBody && cSend) {
+      function syncComposeMeter() {
+        state.composeTo = cTo.value;
+        state.composeBody = cBody.value;
+        var met = smsMetrics(cBody.value);
+        var mEl = $('#cmpMeter', view);
+        mEl.className = 'sms-seg-pill' + (met.overHardCap ? ' bad' : (met.parts > 1 || met.unicode ? ' warn' : ''));
+        mEl.innerHTML = renderMeterText(met);
+        cSend.disabled = state.sending || met.overHardCap;
+      }
+      cTo.oninput = function () { cTo.classList.remove('bad'); syncComposeMeter(); };
+      cBody.oninput = function () { cBody.classList.remove('bad'); syncComposeMeter(); };
+      $$('[data-sc]', view).forEach(function (b) {
+        b.onclick = function () {
+          var sc = SHORTCODES[+b.getAttribute('data-sc')];
+          cTo.value = sc.to; cBody.value = sc.body;
+          cTo.classList.remove('bad'); cBody.classList.remove('bad');
+          syncComposeMeter(); cSend.focus();
+        };
+      });
+      cSend.onclick = function () {
+        var dest = cTo.value.trim(), body = cBody.value.trim();
+        if (!isValidDest(dest)) { cTo.classList.add('bad'); toast(t('Enter a phone number or carrier shortcode (e.g. +15550199 or 888).'), true); return; }
+        if (!body || body.length > 480) { cBody.classList.add('bad'); toast(t('Enter a message (1–480 characters).'), true); return; }
+        sendSms(dest, body, function () { state.composeTo = ''; state.composeBody = ''; });
+      };
+    }
+
+    var sc = $('#msgScroll', view);
+    if (sc) sc.scrollTop = sc.scrollHeight;
+  }
+
+  function currentThread() { return state.threads.filter(function (x) { return x.id === state.activeThreadId; })[0] || null; }
+  function findMsg(mid) {
+    for (var i = 0; i < state.threads.length; i++) {
+      for (var j = 0; j < state.threads[i].messages.length; j++) {
+        if (state.threads[i].messages[j].id === mid) return state.threads[i].messages[j];
+      }
+    }
+    return null;
+  }
+
+  function sendSms(dest, body, onClear) {
+    if (state.sending || !state.simReady) return;
+    state.sending = true;
+    renderView();
+    setTimeout(function () {
+      state.sending = false;
+      var th = state.threads.filter(function (x) { return x.address === dest; })[0];
+      if (!th) {
+        th = { id: ++state.nextThreadId, address: dest, messages: [] };
+        state.threads.unshift(th);
+      }
+      th.messages.push({ id: ++state.nextMsgId, type: 2, read: 1, date: Date.now(), body: body });
+      if (onClear) onClear();
+      state.activeThreadId = th.id;
+      state.mode = 'thread';
+      state.mobileView = 'detail';
+      toast(t('Message sent'));
+      renderAll();
+    }, 400);
+  }
+
+  /* ---------- Presentation shell controls (outside product surface) ---------- */
+  function syncDock() {
+    $('#simReadyBtn').classList.toggle('on', state.simReady);
+    $('#simAbsentBtn').classList.toggle('on', !state.simReady);
+    $('#annToggle').classList.toggle('on', state.annotations);
+    $('#annToggle').setAttribute('aria-pressed', String(state.annotations));
+    $('#annPanel').hidden = !state.annotations;
+    D.body.classList.toggle('ann-on', state.annotations);
+  }
+  $('#simReadyBtn').onclick = function () {
+    state.simReady = true;
+    if (state.threads.length === 0) { state.threads = freshThreads(); state.activeThreadId = 3; }
+    state.mode = 'thread'; state.mobileView = 'list';
+    renderAll();
+  };
+  $('#simAbsentBtn').onclick = function () {
+    state.simReady = false; state.mode = 'thread'; state.mobileView = 'list';
+    renderAll();
+  };
+  $('#annToggle').onclick = function () { state.annotations = !state.annotations; syncDock(); };
+  $('#annClose').onclick = function () { state.annotations = false; syncDock(); };
+
+  function renderAll() {
+    renderChrome();
+    renderView();
+    syncDock();
+  }
+
+  D.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') {
+      $('#sheetRoot').innerHTML = '';
+      $('#modalRoot').innerHTML = '';
+      if (state.annotations) { state.annotations = false; syncDock(); }
+    }
+  });
+
+  renderAll();
+})();
+</script>
+</body>
+</html>

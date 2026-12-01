@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>4G MiFi</title>
+<link rel="stylesheet" href="css/nui.css">
+</head>
+<body>
+<div id="demo"></div>
+<main class="login">
+  <form class="login-card" id="f" novalidate>
+    <div class="row" style="justify-content:space-between">
+      <span class="wordmark">4G Mi<b>Fi</b></span>
+      <div class="seg" id="langSeg"><button type="button" data-l="en">EN</button><button type="button" data-l="zh">中文</button></div>
+    </div>
+    <h1 data-t="Sign in to your hotspot"></h1>
+    <p class="sub" data-t="Manage mobile data, Wi-Fi and device settings."></p>
+    <div class="alert bad" id="err" hidden role="alert"></div>
+    <label class="field"><span data-t="Username"></span><input class="inp" id="u" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label class="field"><span data-t="Password"></span>
+      <div class="pw"><input class="inp" id="p" name="password" type="password" autocomplete="current-password" required><button type="button" class="icon-btn" data-peek="p"></button></div>
+      <small data-t="Default login is printed on the device label."></small>
+    </label>
+    <button class="btn block" id="go" type="submit" style="min-height:46px" data-t="Sign in"></button>
+    <p class="muted" style="text-align:center;font-size:12px;margin:16px 0 0" id="foot">192.168.100.1</p>
+  </form>
+</main>
+<script src="js/nui/i18n.js"></script>
+<script src="js/nui/ui.js"></script>
+<script src="js/nui/mock.js"></script>
+<script src="js/nui/api.js"></script>
+<script src="js/nui/login.js"></script>
+</body>
+</html>

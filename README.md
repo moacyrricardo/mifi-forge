@@ -24,15 +24,93 @@ reversible**.
   access-control, live LTE signal, DNS ad-block, data-usage quotas, and more
   ([`docs/ui-improve.md`](docs/ui-improve.md)).
 - **Reversible persistence.** Nothing is flashed. Everything lives under `/data/local/nui`, and a
-  small boot hook re-applies it after each reboot (the vendor app re-extracts its own UI on boot).
-  To undo *everything*: `rm -rf /data/local/nui` + reboot. See [`docs/reboot-revert.md`](docs/reboot-revert.md).
+  one-line boot hook re-applies it after each reboot (the vendor app re-extracts its own UI on boot).
+  To disable it: `rm -rf /data/local/nui` + reboot. See [Making it permanent](#making-it-permanent-surviving-reboots).
 
 ## Why "no flashing" matters
 
-The whole design avoids touching `/system` partitions, the bootloader, the modem, or NV — the
-things that brick these devices. A reboot cleanly reverts the UI to stock, which makes the file-copy
-deploy safe to experiment with. (For a *full* OS replacement — OpenWrt / Debian / postmarketOS — see
-the honest assessment and backup-first procedure in [`docs/android-update.md`](docs/android-update.md).)
+The design never touches the bootloader, the modem firmware, NV, or partition images — the
+things that brick these devices. The only change outside `/data` is **one appended line** in a
+boot script (below), and a backup of the original is kept. Everything else is plain files under
+`/data/local/nui`. (For a *full* OS replacement — OpenWrt / Debian / postmarketOS — see the honest
+assessment and backup-first procedure in [`docs/android-update.md`](docs/android-update.md).)
+
+## Making it permanent (surviving reboots)
+
+The first deploy copied the new UI into the stock web root, and **a reboot put the stock UI back**.
+The web panel is served by an embedded Jetty inside the vendor app `com.mifiservice.hello`
+(`/system/priv-app/MifiService.apk`). Its web root (`/data/data/com.mifiservice.hello/files/jetty/`)
+is just an extraction target: **on every boot the app re-copies `assets/jetty/*` from the APK**,
+overwriting any file with a stock name (`index.html`, `main.html`). New files like `js/nui/*.js`
+survive, but nothing loads them once `index.html` is stock again.
+
+Options considered ([`docs/reboot-revert.md`](docs/reboot-revert.md)):
+
+| Option | Verdict |
+|---|---|
+| Repackage `MifiService.apk` with the new UI in `assets/jetty/` | Re-signing a system priv-app and remounting `/system`; one mistake breaks the stock `/ajax` API the UI depends on. Rejected. |
+| Swap files inside the installed APK in place | Needs `/system` rw and a hand-edited zip. Rejected as too risky. |
+| **Boot hook that re-applies the UI after the app extracts** | Small, guarded and easy to remove. **Chosen.** |
+
+How the chosen hook works:
+
+1. **Stash.** The UI files, the sidecar and `heal.sh` live in `/data/local/nui/`, which is outside
+   the vendor app's reach and survives reboots.
+2. **Hook.** `/system/bin/initmifiservice.sh` (the vendor's own script, started by `/init` at boot)
+   gets one guarded line appended at the end:
+   ```sh
+   [ -x /data/local/nui/heal.sh ] && busybox setsid /system/bin/sh /data/local/nui/heal.sh >/dev/null 2>&1 &
+   ```
+   The original is backed up as `/data/local/nui/initmifiservice.sh.orig`. The line is written in
+   place (`cat >`), so the file keeps its owner, permissions and SELinux label.
+3. **Heal.** [`nui-api/heal.sh`](nui-api/heal.sh) starts the backend sidecar, then copies the new UI
+   over the web root every 3 s for about 2 minutes. That outlasts the app's one-time extraction in
+   the first seconds of boot. After the window it exits, and nothing re-extracts until the next boot.
+
+Verified across a real reboot: the new UI and the sidecar both come up and SELinux logs no denials.
+
+**To undo:**
+- **Quick disable:** `adb shell 'rm -rf /data/local/nui'` and reboot. The `[ -x ]` guard turns the
+  hook into a no-op and the vendor app restores the stock UI by itself.
+- **Fully pristine:** also remount `/system` rw and
+  `cat /data/local/nui/initmifiservice.sh.orig > /system/bin/initmifiservice.sh` (do this *before*
+  deleting the stash), then remount ro and reboot.
+
+## Why a sidecar backend
+
+A new frontend alone can only call what the stock API offers. The vendor's Jetty `/ajax` endpoint
+exposes a fixed set of `funcNo` calls (`1000–1029`, `2000–2004`): status, Wi-Fi, APN, clients,
+reboot. It has **no SMS, no access control, no detailed signal data, and no way to add any**
+without modifying and re-signing the vendor APK. It also runs as the `system` user, not root.
+
+So the UX work ran into a wall: features that make a pocket hotspot pleasant to use (an SMS inbox,
+blocking a client, real LTE signal, ad-blocking, data quotas) need root-level access to things like
+`mmssms.db`, `iptables`, `hostapd` and `dumpsys`. The answer is a separate process, the **`nui-api`
+sidecar**, that runs alongside the stock API instead of replacing it:
+
+```text
+Browser (http://192.168.100.1)
+  ├── funcNo 1000–2004 ──▶ stock Jetty  :80   /ajax          (unchanged, uid=system)
+  └── funcNo 3000+     ──▶ nui-api      192.168.100.1:8088   (busybox httpd CGI, uid=root)
+```
+
+- **No new runtime.** It is `busybox httpd` (already on the device) running a POSIX-shell CGI
+  ([`nui-api/cgi-bin/api`](nui-api/cgi-bin/api)), started by `heal.sh`.
+- **Same wire format.** It returns the stock `{flag, error_info, results}` envelope, so
+  [`newui/js/nui/api.js`](newui/js/nui/api.js) just sends `funcNo >= 3000` to `:8088`. Requests are
+  CORS "simple" (`text/plain` POST), so the browser makes no preflight.
+- **Real auth.** `3000` checks your login against the stock API on loopback and issues a short-lived
+  token bound to your IP. Every root action requires it, unlike the stock `/ajax`, which accepts
+  unauthenticated requests.
+- **LAN-only.** It binds to `192.168.100.1`, not `0.0.0.0`, and an `iptables` rule drops `:8088` on
+  the cellular interfaces as a second layer.
+- **Fails soft.** If the sidecar is down, the UI hides the add-on features and every stock feature
+  keeps working.
+
+Live today: SMS inbox, mark-read, delete and unread count (`3401–3405`). SMS send is built and
+waiting on its DEX helper. The rest of the roadmap and its endpoint ranges are in
+[`docs/ui-improve.md`](docs/ui-improve.md), and the SMS contracts in
+[`docs/sms-management.md`](docs/sms-management.md).
 
 ## Repository layout
 

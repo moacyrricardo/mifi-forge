@@ -17,10 +17,12 @@ if [ -x "$SRC/api/cgi-bin/api" ]; then
   # Warm the SMS helper's private Dalvik cache (same ANDROID_DATA as funcNo 3404). A cold cache
   # takes ~13 s to build (it also optimizes the framework jars, ~25 MB), close to the UI's 15 s
   # timeout; afterwards a send starts in ~1 s. --dry-run never sends anything.
+  # The helper runs as radio (uid 1001, see funcNo 3404), so the cache dir must be writable by radio.
   if [ -f "$SRC/bin/nui-sms.dex" ]; then
     "$BB" mkdir -p "$SRC/run/dalvik/dalvik-cache"
+    "$BB" chown 1001:1001 "$SRC/run/dalvik/dalvik-cache"; "$BB" chmod 755 "$SRC/run/dalvik/dalvik-cache"
     ANDROID_DATA="$SRC/run/dalvik" CLASSPATH="$SRC/bin/nui-sms.dex" \
-      /system/bin/app_process /system/bin NuiSmsSend +10000000000 d2FybQ== warmup --dry-run >/dev/null 2>&1 &
+      /system/xbin/su 1001 /system/bin/app_process /system/bin NuiSmsSend +10000000000 d2FybQ== warmup --dry-run >/dev/null 2>&1 &
   fi
 fi
 

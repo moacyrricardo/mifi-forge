@@ -1,5 +1,10 @@
-// nui-sms send helper. Runs on the MF800 via: app_process /system/bin NuiSmsSend <dest> <b64text> <reqId> [--dry-run]
+// nui-sms send helper. Runs on the MF800 as the radio user (uid 1001):
+//   su 1001 app_process /system/bin NuiSmsSend <dest> <b64text> <reqId> [--dry-run]
 // Pure reflection against the Android framework so it compiles with only the JDK (no android.jar).
+// It calls the isms service directly instead of SmsManager: SmsManager sends the caller's package name,
+// which is null under app_process, and AppOps then refuses SEND_SMS. Sending as radio and naming its
+// package (com.android.phone, override with NUI_SMS_PKG) passes both the AppOps check and SMSDispatcher's
+// "calling app must have a package" check.
 // Dexed by build.sh (dx --min-sdk-version=19); invoked by the nui-api sidecar funcNo 3404.
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -27,10 +32,23 @@ public class NuiSmsSend {
     @SuppressWarnings("unchecked")
     ArrayList<String> parts = (ArrayList<String>) smC.getMethod("divideMessage", String.class).invoke(sm, text);
 
-    if (dry) { System.out.println("DRYRUN ok dest=" + dest + " parts=" + parts.size() + " chars=" + text.length() + " req=" + reqId); return; }
+    String pkg = System.getenv("NUI_SMS_PKG"); if (pkg == null || pkg.length() == 0) pkg = "com.android.phone";
+    Object binder = Class.forName("android.os.ServiceManager").getMethod("getService", String.class).invoke(null, "isms");
+    if (binder == null) { System.out.println("ERR isms service not found"); return; }
+    Object isms = Class.forName("com.android.internal.telephony.ISms$Stub")
+        .getMethod("asInterface", Class.forName("android.os.IBinder")).invoke(null, binder);
+    // Android 4.4: sendMultipartText(String callingPkg, String dest, String scAddr, List parts, List sentIntents, List deliveryIntents)
+    Method send = null;
+    for (Method m : isms.getClass().getMethods()) {
+      Class<?>[] p = m.getParameterTypes();
+      if (m.getName().equals("sendMultipartText") && p.length == 6 && p[0] == String.class) { send = m; break; }
+    }
+    if (send == null) { System.out.println("ERR isms.sendMultipartText(callingPkg, ...) not found"); return; }
 
-    Method send = smC.getMethod("sendMultipartTextMessage", String.class, String.class, ArrayList.class, ArrayList.class, ArrayList.class);
-    send.invoke(sm, dest, null, parts, null, null);
+    if (dry) { System.out.println("DRYRUN ok dest=" + dest + " parts=" + parts.size() + " chars=" + text.length() + " pkg=" + pkg + " req=" + reqId); return; }
+
+    send.invoke(isms, pkg, dest, null, parts, null, null);
+    // Accepted by the SMS service. The network result arrives later; 3404 reads it back from mmssms.db.
     System.out.println("SENT parts=" + parts.size() + " req=" + reqId);
   }
 }

@@ -10,6 +10,13 @@ reversible**.
 > mechanism, the replacement UI, and the SMS/inbox backend are built and verified on real
 > hardware. See [`docs/`](docs/) for the full research and build record.
 
+<p align="center">
+  <img src="docs/media/before-after.gif" width="640"
+       alt="Before and after: the stock MF800 web UI next to the mifi-forge UI, on a phone and on desktop">
+</p>
+<p align="center"><sub>Stock web UI vs. mifi-forge, both fed the same demo data (no real device
+data). Regenerate with <a href="newui/tools/before-after/"><code>newui/tools/before-after/</code></a>.</sub></p>
+
 ---
 
 ## What it does

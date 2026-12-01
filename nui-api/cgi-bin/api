@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# nui-api — root CGI sidecar for newui backend features (SMS v1: funcNo 3000, 3401-3403, 3405).
+# nui-api — root CGI sidecar for newui backend features (SMS: funcNo 3000, 3401-3405).
 # Run by busybox httpd on 192.168.100.1:8088. LAN-only. Reversible: lives entirely in /data/local/nui.
 # Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
 BB=/system/bin/busybox
@@ -124,8 +124,13 @@ case "$FN" in
     TEXT=$("$BB" printf '%s' "$TEXT" | "$BB" sed 's/\\n/\
 /g; s/\\"/"/g; s/\\\\/\\/g')
     B64=$("$BB" printf '%s' "$TEXT" | "$BB" base64 2>/dev/null | "$BB" tr -d '\n')
-    OUT=$(CLASSPATH="$DEX" /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" 2>&1)
-    echo "$OUT" | "$BB" grep -q '^SENT' && emit "{\"sent\":true}" || fail "send failed"
+    # dry_run:1 runs the whole path (helper load, framework calls, message split) without sending.
+    DRY=""; [ "$(nget dry_run)" = "1" ] && DRY="--dry-run"
+    OUT=$(CLASSPATH="$DEX" /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" $DRY 2>&1)
+    PARTS=$(echo "$OUT" | "$BB" grep -oE 'parts=[0-9]+' | "$BB" head -1 | "$BB" grep -oE '[0-9]+'); [ -z "$PARTS" ] && PARTS=0
+    if echo "$OUT" | "$BB" grep -q '^SENT'; then emit "{\"sent\":true,\"parts\":$PARTS}"
+    elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"
+    else fail "send failed"; fi
     ;;
   *)
     fail "not supported"

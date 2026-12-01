@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- nui-smsrx: saves incoming SMS for the nui-api sidecar. See README.md. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="io.mififorge.smsrx"
+    android:versionCode="1"
+    android:versionName="1.0">
+  <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="19" />
+  <uses-permission android:name="android.permission.RECEIVE_SMS" />
+  <application android:label="nui-smsrx" android:allowBackup="false" android:hasCode="true">
+    <!-- Only the phone process (which holds BROADCAST_SMS) may deliver to this receiver. -->
+    <receiver android:name=".SmsRx" android:exported="true"
+        android:permission="android.permission.BROADCAST_SMS">
+      <intent-filter android:priority="999">
+        <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+      </intent-filter>
+    </receiver>
+  </application>
+</manifest>

@@ -1,5 +1,10 @@
 # MF800 4G MiFi — session summary (2026-11-30)
 
+> **Snapshot from day one.** For the current state read the [README](README.md) and
+> [`docs/architecture.md`](docs/architecture.md); the day-two update is at the end. References to
+> `findings/` mean [`docs/`](docs/) (the published copies). The root toggle below wasn't discovered
+> here: see the README's "Prior work and credits".
+
 Investigation + customization of a generic "MF800-2" 4G MiFi. Orchestrated from this session; heavy
 lifting delegated to Codex/Antigravity agents via herdr panes. Everything here is non-destructive and
 verified; raw evidence in `dumps/`, detailed reports in `findings/`.
@@ -58,3 +63,20 @@ Correction logged: the **10-client cap is the vendor app, not hostapd** (hostapd
 - Capture real client `media` values from `funcNo 1011` (needs a Wi-Fi client associated).
 - Build the device-side access-control hook (`3001–3005`: hostapd_cli + ACL files + persistence).
 - Optional bigger project: EDL full backup → OpenWrt (`fy-mf800`) / Debian-OpenStick.
+
+## Update: 2026-12-01 (day two)
+
+Built and verified on the device with a live SIM (Vivo), all committed and released as
+[v0.1.0](https://github.com/moacyrricardo/mifi-forge/releases/tag/v0.1.0):
+- **SMS send and receive.** The firmware is data-only, so: `/data/local.prop` turns SMS back on, a
+  tiny receiver app (`nui-smsrx`) saves incoming messages for the sidecar to import, and sends run as
+  the `radio` user through the `isms` service. Sends are confirmed against the database, protected
+  against duplicates, and refused without a ready SIM. Dead ends are in `docs/sms-management.md`.
+- **Battery page** (exact %, power draw, time-left estimate, 24 h chart).
+- **Wi-Fi access control** (disconnect, block list, allow list) with iptables plus hostapd deauth,
+  verified with a real phone.
+- **Hardening:** boot-time permissions, umask, a firewall rule that never worked fixed, sessions that
+  survive clock jumps, cache busting for UI deploys.
+- **`install.sh` / `uninstall.sh`** and a README for newcomers. Prior work credited.
+- **Not tested:** `uninstall.sh` end to end, `install.sh` on a never-touched unit, other boards (see
+  the README's "What has been tested").

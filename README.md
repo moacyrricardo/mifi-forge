@@ -75,7 +75,8 @@ What `install.sh` does, step by step (it's [short and commented](install.sh)):
 5. **Turns on SMS** (`/data/local.prop` plus the receiver app). Skip this with `--no-sms`.
 6. **Starts everything** and checks it: the UI, the backend and the background loop.
 
-Re-running `./install.sh` upgrades an existing install. **To remove everything:** `./uninstall.sh`. It
+Re-running `./install.sh` upgrades an existing install. **To remove everything:** `./uninstall.sh`
+(⚠️ not yet run on a device; see [What has been tested](#what-has-been-tested)). It
 restores the original boot script, removes the app, `local.prop` lines and firewall rules, deletes
 `/data/local/nui`, and reboots back to the stock UI.
 
@@ -102,6 +103,28 @@ restores the original boot script, removes the app, `local.prop` lines and firew
 | A device has no internet | Check Connected devices: it may be blocked, or the hotspot may be in allow-list mode. If the hotspot itself is offline, the Overview shows it. |
 | `adb devices` is empty | Run `./install.sh` anyway: it turns USB debugging on. On Linux you may need a udev rule for `05c6`. |
 | Anything else | `./uninstall.sh` puts the hotspot back to stock. Open an issue with `adb shell getprop ro.product.model` and what you saw. |
+
+## What has been tested
+
+Everything was tested on one MF800-V2.4 with a Vivo SIM (Brazil), on 2026-11-30 and 2026-12-01:
+
+| Tested on the device | How |
+|---|---|
+| New UI, persistence across reboots | Several real reboots |
+| SMS send and receive, duplicate-send protection | Real messages both ways; one `SEND_SMS` for a send plus a retry |
+| Battery page | Live readings and the per-minute log |
+| Disconnect / block / unblock | A real phone: kicked in 2 s, traffic dropped while blocked, back online 9 s after unblocking |
+| Allow-list mode, guards | Through the backend: USB laptop exempt, self-block refused |
+| `install.sh` | As an upgrade, three times, including from a fresh clone using the release downloads |
+
+**Not tested yet:**
+- **`uninstall.sh` has never been run.** Each step mirrors something tested by hand (restoring the
+  boot script, removing `/data/local/nui`), but the script as a whole hasn't been run. If you run it,
+  watch its output, and know how to restore by hand (see [`docs/architecture.md`](docs/architecture.md) §2).
+- **`install.sh` on a never-touched unit.** Every install so far was an upgrade, so the "add the boot
+  hook" and "turn on USB debugging" paths have only run by hand, not through the script.
+- **Other boards** in the family (UZ801, UFI001C, UF896, H807): expected to work, but untested.
+- **Sending with no SIM ready:** the "No SIM card ready" refusal needs the SIM removed to test.
 
 ## How it works
 

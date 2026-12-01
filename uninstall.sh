@@ -4,6 +4,9 @@
 #   ./uninstall.sh        asks before changing anything, then reboots
 #   ./uninstall.sh -y     no questions
 #
+# NOT YET TESTED END TO END (2026-12-01): each step mirrors one tested by hand, but the script as a
+# whole has never been run on a device. Watch its output. Manual restore: docs/architecture.md section 2.
+#
 # Removes: the sidecar and background loop, the access-control and sidecar firewall rules, the boot
 # hook (restores the original /system/bin/initmifiservice.sh), the SMS receiver app, the SMS lines in
 # /data/local.prop, and /data/local/nui. The reboot brings the stock web UI back: the vendor app

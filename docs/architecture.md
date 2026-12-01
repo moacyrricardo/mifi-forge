@@ -164,4 +164,5 @@ engine is [`nui-api/bin/acl.sh`](../nui-api/bin/acl.sh). State lives in `/data/l
 `heal.sh` runs at every boot. It resets permissions under `/data/local/nui` (root-owned, nothing
 writable by apps), starts the sidecar, warms the SMS helper, and starts the background loop (SMS
 import every 10 s; battery log and access-control check every 60 s). It then re-applies the UI for
-two minutes. [`../uninstall.sh`](../uninstall.sh) removes every item in the table above.
+two minutes. [`../uninstall.sh`](../uninstall.sh) removes every item in the table above. **Note:** as of 2026-12-01 it has
+never been run end to end. Each step mirrors something done by hand, but the script itself is untested.

@@ -7,8 +7,8 @@ backend for features the stock firmware never had — **without flashing anythin
 reversible**.
 
 > Status: working on an **MF800-V2.4** (Qualcomm MSM8916, Android 4.4.4). The persistence
-> mechanism, the replacement UI, and the SMS/inbox backend are built and verified on real
-> hardware. See [`docs/`](docs/) for the full research and build record.
+> mechanism, the replacement UI, and SMS send and receive are built and verified on real
+> hardware with a live SIM. See [`docs/`](docs/) for the full research and build record.
 
 <p align="center">
   <img src="docs/media/before-after.gif" width="640"
@@ -27,7 +27,7 @@ data). Regenerate with <a href="newui/tools/before-after/"><code>newui/tools/bef
 - **A responsive replacement web UI** (`newui/`) — phone-first, light/dark, EN/中文, with honest
   no-SIM / offline states. A drop-in for the stock Jetty web panel.
 - **A tiny root backend sidecar** (`nui-api/`) — a `busybox httpd` CGI on a LAN-only port that
-  adds features the stock API lacks: **SMS inbox/read/delete**, with a roadmap for client
+  adds features the stock API lacks: **SMS send and receive** (inbox, read, delete), with a roadmap for client
   access-control, live LTE signal, DNS ad-block, data-usage quotas, and more
   ([`docs/ui-improve.md`](docs/ui-improve.md)).
 - **Reversible persistence.** Nothing is flashed. Everything lives under `/data/local/nui`, and a
@@ -143,8 +143,9 @@ Browser (http://192.168.100.1)
 - **Fails soft.** If the sidecar is down, the UI hides the add-on features and every stock feature
   keeps working.
 
-Live today: SMS inbox, mark-read, delete and unread count (`3401–3405`). SMS send is built and
-waiting on its DEX helper. The rest of the roadmap and its endpoint ranges are in
+Live today, verified with a SIM: SMS inbox, mark-read, delete, unread count and send (`3401–3405`).
+Incoming SMS also needs a small receiver app; see [Enabling SMS](#enabling-sms-on-the-device).
+The rest of the roadmap and its endpoint ranges are in
 [`docs/ui-improve.md`](docs/ui-improve.md), and the SMS contracts in
 [`docs/sms-management.md`](docs/sms-management.md).
 
@@ -153,7 +154,7 @@ waiting on its DEX helper. The rest of the roadmap and its endpoint ranges are i
 | Path | What |
 |---|---|
 | [`newui/`](newui/) | The replacement web UI (HTML/CSS/vanilla JS), its mock/dev tools, and the SMS mockup |
-| [`nui-api/`](nui-api/) | The root backend sidecar: the CGI dispatcher (`cgi-bin/api`), the boot hook (`heal.sh`), and the SMS send helper (`sms-helper/`) |
+| [`nui-api/`](nui-api/) | The root backend sidecar: the CGI dispatcher (`cgi-bin/api`), the boot hook (`heal.sh`), the SMS send helper (`sms-helper/`) and the incoming-SMS receiver app (`sms-receiver/`) |
 | [`docs/`](docs/) | The full research + build record (device inventory, bands, Android-update verdict, eSIM, UI roadmap, SMS design, persistence, validation) |
 | [`NOTES.md`](NOTES.md) · [`SESSION-SUMMARY.md`](SESSION-SUMMARY.md) | Working technical notes and the project journey |
 
@@ -169,8 +170,8 @@ waiting on its DEX helper. The rest of the roadmap and its endpoint ranges are i
 2. Stash the UI + sidecar under `/data/local/nui`, deploy the UI into the vendor app's web root,
    and install the boot hook. The exact, commented commands are in
    [`nui-api/heal.sh`](nui-api/heal.sh) and [`docs/reboot-revert.md`](docs/reboot-revert.md).
-3. Open `http://192.168.100.1/` — you should see the new UI. (See [`docs/sms-management.md`](docs/sms-management.md)
-   for bringing up the SMS backend.)
+3. Open `http://192.168.100.1/` — you should see the new UI.
+4. Optional, for SMS: follow [Enabling SMS on the device](#enabling-sms-on-the-device).
 
 ## Supported / tested hardware
 

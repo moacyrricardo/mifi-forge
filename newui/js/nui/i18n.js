@@ -125,7 +125,7 @@
     'Off': '关闭',
     'On': '开启',
     'Oldest option. Slow and weak.': '最旧的选项，速度慢且不安全。',
-    'Only devices on the list can join. New devices are refused, even with the password.': '只有名单中的设备可以加入，新设备即使有密码也会被拒绝。',
+    'Only devices on the list get internet. Others can still join the Wi-Fi, but can\'t go online.': '只有名单中的设备可以上网。其他设备仍可连接 Wi-Fi，但无法上网。',
     'Only if a device can\'t join with AES.': '仅在设备无法使用 AES 加入时选择。',
     'Only listed devices will be able to join your Wi-Fi. The list starts with the {n} Wi-Fi devices connected now, so nobody here is locked out.': '只有名单中的设备能加入您的 Wi-Fi。名单将包含当前已连接的 {n} 台 Wi-Fi 设备，因此不会把现有设备锁在外面。',
     'Open': '开放',

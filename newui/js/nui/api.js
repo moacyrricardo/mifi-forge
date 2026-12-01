@@ -100,12 +100,14 @@
       });
     },
 
-    /* ---- Access-control add-on (NOT in stock firmware; see README "funcNo 3001–3005") ---- */
+    /* ---- Access control (nui-api sidecar funcNo 3001–3005; see README). Same token as Messages. ---- */
     acl: {
       available: null,                     // null = unknown, then true/false after read()
       read: function () {
-        return API.get(3001).then(function (r) {
-          if (!r || (r.mode !== 'deny' && r.mode !== 'allow')) throw ApiError('Access control not installed');
+        if (!API.mock && !SMS.hasToken()) { API.acl.available = false; return Promise.resolve(null); }
+        return SMS._call(3001).then(function (r) {
+          // No valid policy = add-on absent. (Not a throw: an error here would skip the handler below.)
+          if (!r || (r.mode !== 'deny' && r.mode !== 'allow')) { API.acl.available = false; return null; }
           API.acl.available = true;
           return {
             mode: r.mode,
@@ -113,15 +115,15 @@
             yourMac: r.your_mac ? normMac(r.your_mac) : ''
           };
         }, function (e) {
-          if (e.transport) throw e;        // outage, not absence
+          if (e.transport || e.expired) throw e;   // outage or expired session, not absence
           API.acl.available = false;
           return null;
         });
       },
-      setMode: function (mode) { return API.set(3002, { mode: mode }); },
-      add: function (list, mac, name) { return API.set(3003, { list: list, mac: mac, name: name || '' }); },
-      remove: function (list, mac) { return API.set(3004, { list: list, mac: mac }); },
-      kick: function (mac) { return API.set(3005, { mac: mac }); }
+      setMode: function (mode) { return SMS._call(3002, { mode: mode }); },
+      add: function (list, mac, name) { return SMS._call(3003, { list: list, mac: mac, name: name || '' }); },
+      remove: function (list, mac) { return SMS._call(3004, { list: list, mac: mac }); },
+      kick: function (mac) { return SMS._call(3005, { mac: mac }); }
     }
   };
 

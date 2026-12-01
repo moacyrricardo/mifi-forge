@@ -52,7 +52,7 @@
       $('#aclCard', view).innerHTML = acl ?
         '<section class="card"><h2>' + esc(t('Who can join')) + '</h2><div class="opts" role="radiogroup">' +
         opt('deny', t('Block list'), t('Anyone with the Wi-Fi password can join, except blocked devices.'), deny, t('Default')) +
-        opt('allow', t('Allow list'), t('Only devices on the list can join. New devices are refused, even with the password.'), !deny) +
+        opt('allow', t('Allow list'), t('Only devices on the list get internet. Others can still join the Wi-Fi, but can\'t go online.'), !deny) +
         '</div></section>' :
         (API.acl.available === false ? '<div class="alert info">' + U.icon('info') + '<div class="grow">' + esc(t('Disconnecting and blocking devices needs the access-control add-on, which isn\'t installed on this hotspot.')) + '</div></div>' : '');
       U.$$('[data-acl]', view).forEach(function (o) { o.onclick = function (e) { e.preventDefault(); if (o.getAttribute('data-acl') !== acl.mode) switchMode(o.getAttribute('data-acl')); }; });

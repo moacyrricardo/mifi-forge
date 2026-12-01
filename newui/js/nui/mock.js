@@ -138,7 +138,11 @@
   }
 
   /* Sidecar (funcNo 3000+) mock. 3501 battery: a plausible discharge over the last 6 h. */
-  function side(fn) {
+  function side(fn, params) {
+    if (fn >= 3001 && fn <= 3005) {  // access control: the stock-mock state machine, same timing, errors propagate
+      var q = { funcNo: fn }; for (var k2 in (params || {})) q[k2] = params[k2];
+      return W.NUI_MOCK.handle(q).then(function (r) { return (r && r.results && r.results[0]) || {}; });
+    }
     return new Promise(function (resolve) {
       setTimeout(function () {
         if (fn === 3501) {

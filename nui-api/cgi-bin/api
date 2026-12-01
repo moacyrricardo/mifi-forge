@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# nui-api — root CGI sidecar for newui backend features (SMS: funcNo 3000, 3401-3405; battery: 3501).
+# nui-api — root CGI sidecar for newui backend features (auth 3000, access control 3001-3005, SMS 3401-3405, battery 3501).
 # Run by busybox httpd on 192.168.100.1:8088. LAN-only. Reversible: lives entirely in /data/local/nui.
 # Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
 BB=/system/bin/busybox
@@ -191,6 +191,37 @@ case "$FN" in
     elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"
     else fail "send failed"; fi
     ) 8>"$RUN/send.lock"
+    ;;
+  # ---------- 3001-3005: Wi-Fi access control (engine: bin/acl.sh; contract: newui/README.md) ----------
+  # Guards are enforced here, not only in the UI: never block or kick the requesting device or a USB
+  # client, and never switch to allow mode unless the requesting Wi-Fi device is on the allow list.
+  3001|3002|3003|3004|3005)
+    ACL="/system/bin/sh /data/local/nui/bin/acl.sh"
+    YOU=$("$BB" awk -v ip="$REMOTE_ADDR" '$1==ip {print toupper($4)}' /proc/net/arp | "$BB" head -1)
+    case "$YOU" in 00:00:00:00:00:00) YOU="" ;; esac
+    MAC=$(jget mac | "$BB" tr 'a-f' 'A-F'); LIST=$(jget list)
+    NAME=$(jget name | "$BB" tr -cd 'A-Za-z0-9 ._@()+-' | "$BB" cut -c1-40)
+    needmac() { "$BB" printf '%s' "$MAC" | "$BB" grep -qE '^([0-9A-F]{2}:){5}[0-9A-F]{2}$' || { fail "bad mac"; exit 0; }; }
+    needlist() { case "$LIST" in deny|allow) ;; *) fail "bad list"; exit 0 ;; esac; }
+    protected() { # refuse to cut off the requester or a USB client
+      [ -n "$YOU" ] && [ "$MAC" = "$YOU" ] && { fail "That's the device you're using"; exit 0; }
+      $ACL usb | "$BB" grep -qx "$MAC" && { fail "USB-connected devices can't be blocked or disconnected"; exit 0; }
+    }
+    case "$FN" in
+      3001) emit "$($ACL json "$YOU")" ;;
+      3002) M=$(jget mode); case "$M" in deny|allow) ;; *) fail "bad mode"; exit 0 ;; esac
+            if [ "$M" = allow ] && [ -n "$YOU" ] && ! $ACL usb | "$BB" grep -qx "$YOU"; then
+              "$BB" cut -f1 /data/local/nui/acl/allow.list 2>/dev/null | "$BB" grep -qx "$YOU" \
+                || { fail "Add this device to the allow list first, or you'd lock yourself out"; exit 0; }
+            fi
+            $ACL mode "$M"; emit "{}" ;;
+      3003) needlist; needmac; [ "$LIST" = deny ] && protected; $ACL add "$LIST" "$MAC" "$NAME"; emit "{}" ;;
+      3004) needlist; needmac
+            [ "$LIST" = allow ] && [ -n "$YOU" ] && [ "$MAC" = "$YOU" ] && [ "$("$BB" cat /data/local/nui/acl/mode 2>/dev/null)" = allow ] \
+              && { fail "That's the device you're using"; exit 0; }
+            $ACL remove "$LIST" "$MAC"; emit "{}" ;;
+      3005) needmac; protected; $ACL kick "$MAC"; emit "{}" ;;
+    esac
     ;;
   # ---------- 3501: battery (live sysfs readings + 24 h history from bin/battery-sample.sh) ----------
   # Read-only. current: + = discharging, - = charging. design_mah comes from the BMS profile name

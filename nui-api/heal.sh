@@ -38,12 +38,13 @@ if [ -x "$SRC/api/cgi-bin/api" ]; then
   fi
 fi
 
-# --- background loop: import incoming SMS (every 10 s, even with no browser open) + battery log ---
+# --- background loop: import incoming SMS (every 10 s, even with no browser open), battery log, access control ---
 P="$SRC/run/import-loop.pid"
 # Guard against a second loop; check the command line, since a stale pid can be reused after a reboot.
 if [ -f "$SRC/bin/sms-import.sh" ] && ! "$BB" grep -q sms-import "/proc/$("$BB" cat "$P" 2>/dev/null)/cmdline" 2>/dev/null; then
-  # Every 10 s: import SMS. Every 6th tick (60 s): log a battery reading for the Battery page.
-  "$BB" setsid /system/bin/sh -c 'echo $$ > '"$P"'; n=0; while :; do /system/bin/sh '"$SRC"'/bin/sms-import.sh; [ $((n % 6)) = 0 ] && /system/bin/sh '"$SRC"'/bin/battery-sample.sh; n=$((n+1)); sleep 10; done' \
+  # Every 10 s: import SMS. Every 6th tick (60 s): log a battery reading for the Battery page, and make sure
+  # the Wi-Fi access-control rules are in place (re-applied at boot, if netd drops them, or the USB client changes).
+  "$BB" setsid /system/bin/sh -c 'echo $$ > '"$P"'; n=0; while :; do /system/bin/sh '"$SRC"'/bin/sms-import.sh; [ $((n % 6)) = 0 ] && { /system/bin/sh '"$SRC"'/bin/battery-sample.sh; /system/bin/sh '"$SRC"'/bin/acl.sh ensure; }; n=$((n+1)); sleep 10; done' \
     </dev/null >/dev/null 2>&1 &
 fi
 

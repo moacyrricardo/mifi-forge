@@ -867,3 +867,18 @@ Receiving needed a real installed app. The two dead ends are recorded so nobody 
   `3405` as inbox row 4 (type 1, unread, same thread as earlier sends), and `3405` reported `unread:1`.
 - **Messages lost during the investigation:** four incoming test messages were acknowledged to the
   carrier and discarded before this worked.
+
+## BUILD LOG — follow-ups closed (2026-11-30)
+- **Send confirmation:** 3404 waits up to 10 s for the framework's sent row and returns its `id`.
+  Otherwise it fails with `pending:true` ("not confirmed yet, check before resending"). Verified with a
+  real send (`SEND_SMS … mErrorCode -1`, row 5). The first version built epoch ms with `*1000`, which
+  overflows mksh's 32-bit arithmetic (`1796093695*1000 = 797365272`) and matched an old row.
+- **Background import:** `bin/sms-import.sh` (outside the httpd docroot) is run by heal.sh every 10 s and
+  by 3401/3405. Verified: an SMS was imported with no browser open.
+- **Sessions:** tokens expire on uptime and are bound to `/proc/sys/kernel/random/boot_id`, so clock jumps
+  no longer kill them and a reboot ends them. The UI shows "Sign in again to use Messages".
+- **Hardening:** `/data/local/nui` is reset at boot to root-owned `755`/`644` (tokens `600`, only the
+  Dalvik cache owned by radio), with umask `022`/`077`. The `:8088` cellular DROP rule now uses
+  `/system/bin/iptables`; the old `busybox iptables` call never worked because this busybox lacks the applet.
+- **Still open:** passing the message body to the helper over stdin instead of argv (it shows briefly in
+  `ps`), the `req_id` dedup, and a SIM-ready check before sending.

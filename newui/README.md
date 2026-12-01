@@ -182,6 +182,7 @@ the stock UI in place. `mksh`, the device shell, wasn't available here.
 
 ```sh
 # from newui/ on the host
+tools/stamp-version.sh      # cache busting: Jetty sends no Cache-Control, so browsers keep old js/css
 adb shell mkdir -p /data/local/tmp/nui/css /data/local/tmp/nui/js/nui
 for f in index.html main.html css/nui.css js/nui/*.js; do adb push "$f" "/data/local/tmp/nui/$f"; done
 adb push tools/install-on-device.sh tools/rollback-on-device.sh /data/local/tmp/nui/

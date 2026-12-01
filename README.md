@@ -82,21 +82,35 @@ Verified across a real reboot: the new UI and the sidecar both come up and SELin
 - **Fully pristine:** also remount `/system` rw and
   `cat /data/local/nui/initmifiservice.sh.orig > /system/bin/initmifiservice.sh` (do this *before*
   deleting the stash), then remount ro and reboot.
-- **SMS settings** (only if you enabled SMS, see below): `adb shell 'rm /data/local.prop; settings delete secure sms_default_application'`, then reboot.
+- **SMS pieces** (only if you enabled SMS, see below):
+  `adb uninstall io.mififorge.smsrx` and `adb shell 'rm /data/local.prop'`, then reboot.
 
 ### Enabling SMS on the device
 
-The stock firmware is built as a data-only device: Android's SMS support is switched off, so the
-phone stack confirms every incoming SMS to the carrier and then **throws it away**, and refuses
-sends. Two changes outside `/data/local/nui` turn it on:
+The stock firmware is built as a data-only device, and that switches SMS off in three places. Out
+of the box, every incoming SMS is confirmed to the carrier and then **thrown away**, and sends are
+refused. What turns it on:
 
-1. `/data/local.prop` (root, `644`) with `telephony.sms.receive=true` and `telephony.sms.send=true`.
+1. **`/data/local.prop`** (root, `644`) with `telephony.sms.receive=true` and `telephony.sms.send=true`.
    Debuggable (`userdebug`) builds load this file early in boot, before the phone process starts.
-2. `settings put secure sms_default_application com.android.mms`. On Android 4.4 only the
-   **default SMS app** saves incoming messages; with none set they are broadcast and dropped.
+   Without it Android drops incoming SMS before any app sees them.
+2. **The receiver app, `nui-smsrx`** ([`nui-api/sms-receiver/`](nui-api/sms-receiver/)). On Android 4.4
+   only the *default SMS app* writes incoming messages to the inbox. A data-only device can't have one
+   (`getPhoneType()` is `NONE`, so the default-SMS-app machinery is off), and the vendor SMS app skips
+   every message. `nui-smsrx` is a 5 KB app with a single `SMS_RECEIVED` receiver. It saves each
+   message to its private folder, and the sidecar moves it into the inbox when the UI checks for
+   messages. It has to be a real installed app: Android only delivers SMS broadcasts to app processes.
+   ```sh
+   nui-api/sms-receiver/build.sh                       # needs: sudo apt install -y aapt dalvik-exchange
+   adb install -r nui-api/sms-receiver/build/nui-smsrx.apk
+   # wake it once: Android 4.4 skips broadcasts to an app that has never run
+   adb shell am broadcast -f 0x20 -n io.mififorge.smsrx/.SmsRx -a io.mififorge.smsrx.WAKE
+   ```
+3. **Sending** runs the helper as the `radio` user and names `com.android.phone` as the caller. Android
+   refuses SMS from root (it has no package) and from callers with no package name. `nui-api` already
+   does this.
 
-Sending also needs the helper to run as the `radio` user and name `com.android.phone` as the caller.
-`nui-api` does that already; [`docs/sms-management.md`](docs/sms-management.md) has the details.
+[`docs/sms-management.md`](docs/sms-management.md) has the full investigation.
 
 ## Why a sidecar backend
 

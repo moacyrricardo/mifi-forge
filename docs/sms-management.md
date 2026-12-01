@@ -818,8 +818,8 @@ With a Vivo SIM (724/10, LTE) the first real tests exposed three blockers. None 
   `ro.debuggable=1`. Verified with `getprop` after a reboot.
 - **Accepted but still not saved.** With receiving on, the message reached `content://raw`, was broadcast,
   and was deleted again: on 4.4 only the default SMS app writes the inbox, and
-  `sms_default_application` was `null`. **Fix:** `settings put secure sms_default_application com.android.mms`.
-  Not yet verified with a new incoming SMS.
+  `sms_default_application` was `null`. Setting it with `settings put` did **not** help; see the next
+  build log.
 - **Send was refused twice** (and 3404 wrongly reported `sent:true` the first time):
   1. As root: `SMSDispatcher: Can't get calling app package name: refusing to send SMS`. Uid 0 owns no
      package. **Fix:** 3404 runs the helper with `/system/xbin/su 1001` (radio, owner of `com.android.phone`).
@@ -837,3 +837,33 @@ With a Vivo SIM (724/10, LTE) the first real tests exposed three blockers. None 
     this should be tightened to `755`.
   - Revert now also needs `rm /data/local.prop` and `settings delete secure sms_default_application`
     (in the README).
+
+## BUILD LOG — incoming SMS: the receiver app (2026-11-30)
+Receiving needed a real installed app. The two dead ends are recorded so nobody repeats them.
+- **No default SMS app is possible on this firmware.** `SmsApplication.getApplication()` and
+  `setDefaultApplication()` both start with `if (TelephonyManager.getPhoneType() == PHONE_TYPE_NONE) return`.
+  `getPhoneType()` is `NONE` because the build is not voice-capable (`config_voice_capable=false`, in
+  `framework-res.apk`, which no property overrides). So `Telephony.Sms.getDefaultSmsPackage()` is always
+  `null`, even with `sms_default_application=com.android.mms` set and the app valid (a probe confirmed
+  all four required components). The vendor Mms app checks `MmsConfig.isSmsEnabled()`, which compares
+  that lookup with its own package, and skips every message. That setting is therefore not needed. It
+  is still set on the test unit but has no effect.
+- **Dead end: a root `app_process` receiver (`nui-smsd`).** It registered for `SMS_RECEIVED` through
+  `IActivityManager.registerReceiver(null, null, …)`, but `BroadcastQueue.deliverToRegisteredReceiverLocked`
+  skips any receiver whose `ReceiverList.app` is null (logged as `Skipping deliver … : process crashing`).
+  Only processes the activity manager started itself can receive broadcasts.
+- **What works: `nui-smsrx`** (`nui-api/sms-receiver/`, package `io.mififorge.smsrx`, about 5 KB). It
+  has a manifest receiver for `SMS_RECEIVED` (`RECEIVE_SMS`, sender must hold `BROADCAST_SMS`). It
+  writes one line per message to `files/inbox/<ms>-<n>.msg`: `date \t date_sent \t b64(address) \t b64(body)`,
+  through a `.tmp` file and a rename. It never logs message text.
+  - Built on the host with `aapt`, `javac` against the Debian `android-23` `android.jar`, `dx`, and a
+    v1 `jarsigner` signature (SHA-256). The key is generated into `build/` on first build.
+  - After `adb install` it must be woken once (`am broadcast -f 0x20 -n io.mififorge.smsrx/.SmsRx`)
+    because 4.4 excludes stopped packages from broadcasts.
+- **Import:** `3401`/`3405` call `import_rx` after the token check. Under `flock`, each `.msg` goes to
+  `content insert --uri content://sms/inbox` (root is allowed to write: `WRITE_SMS` mode 0 for root),
+  then the file is deleted. Malformed files are renamed `.bad`. The provider assigns the thread.
+- **Verified with a real SMS from Vivo:** saved by the app (`parts=1 chars=4`), imported on the next
+  `3405` as inbox row 4 (type 1, unread, same thread as earlier sends), and `3405` reported `unread:1`.
+- **Messages lost during the investigation:** four incoming test messages were acknowledged to the
+  carrier and discarded before this worked.

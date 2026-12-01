@@ -14,6 +14,14 @@ if [ -x "$SRC/api/cgi-bin/api" ]; then
   # defense-in-depth: drop :8088 on the cellular side (it already binds LAN-only)
   "$BB" iptables -C INPUT -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null || \
     "$BB" iptables -I INPUT 1 -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null
+  # Warm the SMS helper's private Dalvik cache (same ANDROID_DATA as funcNo 3404). A cold cache
+  # takes ~13 s to build (it also optimizes the framework jars, ~25 MB), close to the UI's 15 s
+  # timeout; afterwards a send starts in ~1 s. --dry-run never sends anything.
+  if [ -f "$SRC/bin/nui-sms.dex" ]; then
+    "$BB" mkdir -p "$SRC/run/dalvik/dalvik-cache"
+    ANDROID_DATA="$SRC/run/dalvik" CLASSPATH="$SRC/bin/nui-sms.dex" \
+      /system/bin/app_process /system/bin NuiSmsSend +10000000000 d2FybQ== warmup --dry-run >/dev/null 2>&1 &
+  fi
 fi
 
 # --- re-apply newui over the vendor app's boot-time stock asset extraction ---

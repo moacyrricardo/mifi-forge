@@ -786,6 +786,25 @@ The `nui-api` sidecar + SMS read/manage endpoints are built, deployed, and teste
 - **Device quirks handled:** `mksh` has no `printf`/`grep` builtins → all applets called as `busybox <x>`;
   SQLite is **3.7.11** (no `char()`) → control-byte separators built in-shell; `pkill -f httpd` self-matches
   the launcher → killed separately; httpd must be `setsid`-detached to survive the launcher exiting.
-- **STILL TODO:** `3404` send (DEX helper — needs off-device Android SDK/d8; `javac` present, no `android.jar` yet);
-  frontend wiring (`page-sms.js` + `api.js` routing of `3401+` + nav entry, from the mockup) then deploy;
-  SELinux validation of the sidecar in **init context** after a reboot (`dmesg | grep avc`).
+- ~~STILL TODO~~ (since done): frontend wiring (`page-sms.js`, `api.js` routing, nav entry) is deployed,
+  and the sidecar was checked in init context after a reboot with no AVC denials.
+
+## BUILD LOG — `3404` send helper built and dry-run verified (2026-11-30)
+- **Build:** `nui-api/sms-helper/build.sh` → `nui-sms.dex` (2.7 KB, DEX 035), using `dx` from
+  `dalvik-exchange`. Installed at `/data/local/nui/bin/nui-sms.dex` (`root:root`, `644`).
+- **`dry_run`:** `3404` accepts `"dry_run":1`. It runs the full path (token check, destination check,
+  helper load, `SmsManager.divideMessage`) without sending, and returns
+  `{"sent":false,"dry_run":true,"parts":N}`. A real send returns `{"sent":true,"parts":N}`.
+- **Private Dalvik cache:** `3404` runs the helper with `ANDROID_DATA=/data/local/nui/run/dalvik`, so the
+  optimized dex stays under `/data/local/nui` and `rm -rf /data/local/nui` leaves nothing in
+  `/data/dalvik-cache`. Without it, a stray `data@local@nui@bin@nui-sms.dex` was left behind there.
+  - **Cost:** Dalvik also optimizes the framework jars into the private cache: **25 MB** on `/data`
+    (678 MB free) and a **13 s** cold start, close to the UI's 15 s sidecar timeout. Warm runs take ~1 s.
+  - **Mitigation:** `heal.sh` warms the cache at boot with a background `--dry-run`. Checked from a cold
+    cache: ready in ~15 s, 21 files, nothing written to the shared cache.
+- **Verified on device (no SIM):** dry run with a valid token → `parts:1`; destination `rm -rf` →
+  `bad destination`; bad token → `Unauthorized`. A temporary test token was used and removed.
+- **v1 differs from the §3.2 contract.** The UI sends `dest`/`text` (not `to`/`body`). Not yet built:
+  the `flock` + 120 s `req_id` dedup, `busybox timeout 35`, the SIM-ready pre-flight, and passing the body
+  over stdin (today it goes in argv, so it shows briefly in `ps`). These matter once a SIM is in.
+- **Still to do:** a real send with a SIM (Phase B), and a reboot to confirm the boot warm-up.

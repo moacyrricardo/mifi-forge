@@ -126,7 +126,10 @@ case "$FN" in
     B64=$("$BB" printf '%s' "$TEXT" | "$BB" base64 2>/dev/null | "$BB" tr -d '\n')
     # dry_run:1 runs the whole path (helper load, framework calls, message split) without sending.
     DRY=""; [ "$(nget dry_run)" = "1" ] && DRY="--dry-run"
-    OUT=$(CLASSPATH="$DEX" /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" $DRY 2>&1)
+    # Private Dalvik cache: keeps the optimized dex inside /data/local/nui (not /data/dalvik-cache),
+    # so removing /data/local/nui leaves nothing behind.
+    "$BB" mkdir -p "$RUN/dalvik/dalvik-cache"
+    OUT=$(ANDROID_DATA="$RUN/dalvik" CLASSPATH="$DEX" /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" $DRY 2>&1)
     PARTS=$(echo "$OUT" | "$BB" grep -oE 'parts=[0-9]+' | "$BB" head -1 | "$BB" grep -oE '[0-9]+'); [ -z "$PARTS" ] && PARTS=0
     if echo "$OUT" | "$BB" grep -q '^SENT'; then emit "{\"sent\":true,\"parts\":$PARTS}"
     elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"

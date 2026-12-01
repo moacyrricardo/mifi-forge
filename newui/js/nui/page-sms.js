@@ -27,7 +27,7 @@
           st.loading = false; st.msgs = groupThreads(list); render();
           API.sms.unread().then(function (n) { NUI.smsUnread = n; NUI.refreshBadges && NUI.refreshBadges(); }, function () {});
         }, function (e) {
-          st.loading = false; st.err = e.unavailable ? 'noaddon' : (e.transport ? 'offline' : 'error'); render();
+          st.loading = false; st.err = e.expired ? 'expired' : e.unavailable ? 'noaddon' : (e.transport ? 'offline' : 'error'); render();
         });
       });
     }
@@ -56,6 +56,14 @@
         body.innerHTML = '<div class="card narrow"><div class="alert info">' + U.icon('info') +
           '<div class="grow"><b>' + esc(t('Messaging add-on not active')) + '</b>' +
           esc(t('The SMS backend is not installed, or your session has no messaging token. Sign out and back in to enable it.')) + '</div></div></div>';
+        return;
+      }
+      if (st.err === 'expired') {
+        body.innerHTML = '<div class="card narrow"><div class="alert info">' + U.icon('info') +
+          '<div class="grow"><b>' + esc(t('Sign in again to use Messages')) + '</b>' +
+          esc(t('Your messaging session ended (the hotspot restarted or it has been 12 hours).')) + '</div>' +
+          '<button class="btn sm" id="reauthBtn" type="button">' + esc(t('Sign in')) + '</button></div></div>';
+        $('#reauthBtn').onclick = function () { NUI.logout && NUI.logout(); };
         return;
       }
       if (st.err === 'offline') { body.innerHTML = '<div class="card"><div class="empty">' + U.icon('clock') + ' ' + esc(t('Hotspot not responding')) + '</div></div>'; return; }
@@ -134,6 +142,7 @@
         renderDetail(); U.toast(t('Message sent'));
       }, function (e) {
         sb.disabled = false;
+        if (e.expired) { st.err = 'expired'; st.cur = null; st.detail = false; render(); return; }
         U.toast(e.unavailable ? t('Sending needs the SMS send helper (not yet installed)') : (e.message || t('Send failed')), { bad: true });
       });
     }

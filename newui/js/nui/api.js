@@ -163,7 +163,9 @@
       var body = { funcNo: fn, token: ss('nui_sms_token') || '' };
       for (var k in params) if (Object.prototype.hasOwnProperty.call(params, k)) body[k] = params[k];
       return sxhr(body).then(function (r) {
-        if (r.empty || r.auth_required) { SMS.available = false; var e = ApiError(r.error_info, r); e.unavailable = true; throw e; }
+        // auth_required: the token expired (reboot, or 12 h of uptime). Drop it so the UI asks for a new sign-in.
+        if (r.auth_required) { ss('nui_sms_token', null); var x = ApiError(r.error_info, r); x.expired = true; throw x; }
+        if (r.empty) { SMS.available = false; var e = ApiError(r.error_info, r); e.unavailable = true; throw e; }
         if (String(r.flag) !== '1') throw ApiError(r.error_info, r);
         SMS.available = true; return (r.results && r.results[0]) || {};
       });

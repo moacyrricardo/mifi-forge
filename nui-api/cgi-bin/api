@@ -9,6 +9,10 @@ RUN=/data/local/nui/run
 TOKENS="$RUN/tokens"
 TTL=43200
 NOW=$("$BB" date +%s)
+# Tokens expire on uptime and are bound to this boot, not the wall clock: the clock jumps by months when
+# a SIM first syncs network time, which used to expire every token at once. A reboot ends them all.
+UP=$("$BB" awk '{print int($1)}' /proc/uptime)
+BOOT=$("$BB" cat /proc/sys/kernel/random/boot_id 2>/dev/null)
 
 # --- read body ---
 LEN="${CONTENT_LENGTH:-0}"
@@ -58,9 +62,9 @@ if [ "$FN" = "3000" ]; then
   echo "$R" | "$BB" grep -q '"flag":"1"' || { fail "Unauthorized" ',"auth_required":true'; exit 0; }
   TOK=$("$BB" dd if=/dev/urandom bs=16 count=1 2>/dev/null | "$BB" md5sum | "$BB" awk '{print $1}')
   "$BB" mkdir -p "$RUN"; : > "$TOKENS.tmp"
-  # prune expired, keep valid
-  [ -f "$TOKENS" ] && "$BB" awk -v now="$NOW" '$3>now' "$TOKENS" >> "$TOKENS.tmp" 2>/dev/null
-  "$BB" printf '%s %s %s\n' "$TOK" "${REMOTE_ADDR:-?}" "$((NOW+TTL))" >> "$TOKENS.tmp"
+  # prune expired or from an earlier boot, keep valid  (line: token addr expiry_uptime boot_id)
+  [ -f "$TOKENS" ] && "$BB" awk -v up="$UP" -v b="$BOOT" '$4==b && $3>up' "$TOKENS" >> "$TOKENS.tmp" 2>/dev/null
+  "$BB" printf '%s %s %s %s\n' "$TOK" "${REMOTE_ADDR:-?}" "$((UP+TTL))" "$BOOT" >> "$TOKENS.tmp"
   "$BB" mv "$TOKENS.tmp" "$TOKENS"; "$BB" chmod 600 "$TOKENS"
   emit "{\"token\":\"$TOK\",\"ttl\":$TTL,\"api_ver\":\"1.0\"}"
   exit 0
@@ -74,7 +78,8 @@ if [ -n "$TOK" ] && [ -f "$TOKENS" ]; then
   if [ -n "$LINE" ]; then
     EXP=$("$BB" printf '%s' "$LINE" | "$BB" awk '{print $3}')
     ADDR=$("$BB" printf '%s' "$LINE" | "$BB" awk '{print $2}')
-    [ "$EXP" -gt "$NOW" ] 2>/dev/null && [ "$ADDR" = "${REMOTE_ADDR:-?}" ] && AUTH=1
+    TB=$("$BB" printf '%s' "$LINE" | "$BB" awk '{print $4}')
+    [ "$TB" = "$BOOT" ] && [ "$EXP" -gt "$UP" ] 2>/dev/null && [ "$ADDR" = "${REMOTE_ADDR:-?}" ] && AUTH=1
   fi
 fi
 [ "$AUTH" = 1 ] || { fail "Unauthorized" ',"auth_required":true'; exit 0; }

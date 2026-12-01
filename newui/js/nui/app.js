@@ -68,6 +68,7 @@
       '<div class="layout"><nav class="side" id="side" aria-label="Main"></nav><main class="view" id="view" tabindex="-1"></main></div>' +
       '<nav class="tabbar" id="tabbar" aria-label="Main"></nav><div id="sheetRoot"></div>');
     $('#logoutBtn').onclick = logout;
+    NUI.logout = logout;
     $('#themeBtn').onclick = cycleTheme;
     renderChrome();
     renderDemo();

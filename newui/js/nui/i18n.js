@@ -185,6 +185,8 @@
     'Updated {n} min ago': '{n} 分钟前更新',
     'Updated {n} h ago': '{n} 小时前更新',
     'Updated {n} d ago': '{n} 天前更新',
+    'Sign in again to use Messages': '请重新登录以使用短信',
+    'Your messaging session ended (the hotspot restarted or it has been 12 hours).': '短信会话已结束（热点已重启或已超过 12 小时）。',
     'now': '刚刚', '{n} min': '{n} 分钟前', '{n} h': '{n} 小时前', 'Yesterday': '昨天',
     'Updated {n} s ago': '{n} 秒前更新',
     'Use at least 6 characters.': '至少 6 个字符。',

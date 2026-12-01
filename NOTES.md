@@ -46,6 +46,24 @@
 - EDL mode (shorted test points) → full backup with `edl` (bkerler), then OpenStick (Debian/postmarketOS) or OpenWrt/ImmortalWrt.
 - EFF Rayhunter (IMSI-catcher detector) has native support for this hardware family.
 
+## Device shell quirks (cost real debugging time)
+Everything below is Android 4.4's `mksh` (`/system/bin/sh`) plus BusyBox 1.31.0 on the MF800.
+- **Missing builtins/applets:** no `printf`, `grep`, `head`, `cut` or `tail` in mksh, so always call
+  `busybox <applet>`. BusyBox itself has **no `iptables`** (use `/system/bin/iptables`) and its
+  **`flock` has no `-w`** (use `busybox timeout <s> busybox flock <fd>`).
+- **32-bit arithmetic:** `$(( ))` overflows above 2^31. `1796093695*1000` gives `797365272`. Build epoch
+  milliseconds by appending `000`, or do the math in `awk`.
+- **`exec N>file` fds are close-on-exec** in mksh, so child processes (e.g. `flock`) can't use them.
+  Redirect a subshell instead: `( busybox flock 8; … ) 8>file`.
+- **umask 000 at boot:** anything started from init (heal.sh, httpd, the CGI) creates world-writable
+  files unless it sets `umask` itself.
+- **`pkill -f`/`pgrep -f` match their own launcher**, including an `adb shell` command line that contains
+  the pattern.
+- **Clock:** without a SIM the clock is wrong (it read 2025-06), and it jumps forward when the network
+  time syncs. Anything time-based (tokens, averages) should use `/proc/uptime` plus
+  `/proc/sys/kernel/random/boot_id`.
+- **Never read `/dev/smdcntl*`** (it soft-hangs the modem data path); use `/dev/diag`.
+
 ## Sources
 - https://efforg.github.io/rayhunter/uz801.html
 - https://forum.openwrt.org/t/uf896-qualcomm-msm8916-lte-router-384mib-ram-2-4gib-flash-android-openwrt/131712?page=24

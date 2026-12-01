@@ -880,5 +880,24 @@ Receiving needed a real installed app. The two dead ends are recorded so nobody 
 - **Hardening:** `/data/local/nui` is reset at boot to root-owned `755`/`644` (tokens `600`, only the
   Dalvik cache owned by radio), with umask `022`/`077`. The `:8088` cellular DROP rule now uses
   `/system/bin/iptables`; the old `busybox iptables` call never worked because this busybox lacks the applet.
-- **Still open:** passing the message body to the helper over stdin instead of argv (it shows briefly in
-  `ps`), the `req_id` dedup, and a SIM-ready check before sending.
+- ~~Still open~~ (closed in the next log): body over stdin, `req_id` dedup, SIM-ready check.
+
+## BUILD LOG — send path hardened (2026-12-01)
+The last gaps between 3404 and the §3.2 contract are closed:
+- **SIM check:** a real send needs `getprop gsm.sim.state` = `READY`. Otherwise it fails with
+  `"No SIM card ready (<state>)"` and `"sim":"<state>"`. Dry runs skip the check, so the boot warm-up
+  works without a SIM.
+- **One send at a time + dedup:** the send runs under `run/send.lock`. The UI sends a numeric `req_id`
+  (one per destination + text, kept across retries). After the SMS service accepts the message, 3404
+  records `req_id epoch since_ms parts` in `run/sms_dedup` (kept 120 s) *before* waiting for
+  confirmation, so a retry that arrives meanwhile re-checks the database instead of resending.
+  Verified: a send plus a retry with the same `req_id` returned the same `id` (the retry with
+  `dedup:true`), and the radio log shows exactly one `SEND_SMS`.
+- **Text over stdin:** the helper takes `-` in place of the base64 text and reads it from stdin, so
+  message text never appears in `ps` or `/proc/<pid>/cmdline`. Verified with a two-line text
+  containing quotes (`chars=27`).
+- **Device quirks met:** busybox `flock` has no `-w`, so the code uses `busybox timeout 45 busybox flock 8`.
+  mksh marks fds opened by `exec 8>file` close-on-exec, so `flock` never sees them ("Bad file
+  descriptor"); the lock uses a `( … ) 8>file` subshell redirection instead. See `NOTES.md`.
+- **Still differs from §3.2 (by design, not a gap):** the wire fields are `dest`/`text`, not `to`/`body`,
+  and replies are `{sent, parts, id[, dedup]}` / `{pending:true}`, not the richer status object.

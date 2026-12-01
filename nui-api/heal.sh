@@ -5,15 +5,27 @@
 # Entirely under /data/local/nui — remove that dir (+ reboot) to fully revert. Added 2026-11-30.
 BB=/system/bin/busybox
 SRC=/data/local/nui
+umask 022   # init starts us with umask 000: without this every file we (and httpd/CGI) create is world-writable
 J=/data/data/com.mifiservice.hello/files/jetty
+
+# --- permissions: heal.sh runs as root at boot, so nothing under $SRC may be writable by apps ---
+# (adb push creates 777 dirs / 666 files.) Root-owned, dirs 755, files 644, scripts 755, tokens 600.
+# Only the SMS helper's Dalvik cache belongs to radio (uid 1001), which runs the helper.
+"$BB" chown -R 0:0 "$SRC" 2>/dev/null
+"$BB" find "$SRC" -type d -exec "$BB" chmod 755 {} + 2>/dev/null
+"$BB" find "$SRC" -type f -exec "$BB" chmod 644 {} + 2>/dev/null
+for x in "$SRC/heal.sh" "$SRC/api/cgi-bin/api" "$SRC"/bin/*.sh; do [ -f "$x" ] && "$BB" chmod 755 "$x"; done
+[ -f "$SRC/run/tokens" ] && "$BB" chmod 600 "$SRC/run/tokens"
+[ -d "$SRC/run/dalvik/dalvik-cache" ] && "$BB" chown -R 1001:1001 "$SRC/run/dalvik/dalvik-cache"
 
 # --- nui-api sidecar: backend features (SMS etc.), bound to the LAN IP only ---
 if [ -x "$SRC/api/cgi-bin/api" ]; then
   "$BB" netstat -ltn 2>/dev/null | "$BB" grep -q ':8088 ' || \
     "$BB" setsid "$BB" httpd -f -p 192.168.100.1:8088 -h "$SRC/api" </dev/null >/dev/null 2>&1 &
   # defense-in-depth: drop :8088 on the cellular side (it already binds LAN-only)
-  "$BB" iptables -C INPUT -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null || \
-    "$BB" iptables -I INPUT 1 -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null
+  # (system iptables: this busybox has no iptables applet, so the old "$BB iptables" never added the rule)
+  /system/bin/iptables -C INPUT -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null || \
+    /system/bin/iptables -I INPUT 1 -i rmnet_data+ -p tcp --dport 8088 -j DROP 2>/dev/null
   # Warm the SMS helper's private Dalvik cache (same ANDROID_DATA as funcNo 3404). A cold cache
   # takes ~13 s to build (it also optimizes the framework jars, ~25 MB), close to the UI's 15 s
   # timeout; afterwards a send starts in ~1 s. --dry-run never sends anything.

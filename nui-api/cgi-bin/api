@@ -4,6 +4,7 @@
 # Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
 BB=/system/bin/busybox
 SQL=/system/xbin/sqlite3
+umask 077   # tokens and locks we create are root-only
 DB=/data/data/com.android.providers.telephony/databases/mmssms.db
 RUN=/data/local/nui/run
 TOKENS="$RUN/tokens"

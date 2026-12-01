@@ -157,6 +157,31 @@ case "$FN" in
     elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"
     else fail "send failed"; fi
     ;;
+  # ---------- 3501: battery (live sysfs readings + 24 h history from bin/battery-sample.sh) ----------
+  # Read-only. current: + = discharging, - = charging. design_mah comes from the BMS profile name
+  # (e.g. qrd_skui_4v35_2100mah). Averages use uptime windows, so a clock jump can't skew them.
+  3501)
+    B=/sys/class/power_supply/battery; M=/sys/class/power_supply/bms; L=/data/local/nui/run/battery.log
+    rd() { "$BB" cat "$1" 2>/dev/null; }
+    PROF=$(rd "$M/battery_type" | "$BB" tr -cd 'A-Za-z0-9_.-')
+    MAH=$("$BB" printf '%s' "$PROF" | "$BB" sed -nE 's/.*[^0-9]([0-9]{3,5})mah.*/\1/ip')
+    ST=$(rd "$B/status" | "$BB" tr -cd 'A-Za-z ')
+    HE=$(rd "$B/health" | "$BB" tr -cd 'A-Za-z ')
+    CT=$(rd "$B/charge_type" | "$BB" tr -cd 'A-Za-z ')
+    LIVE=$("$BB" awk -v p="$(rd $B/capacity)" -v i="$(rd $B/current_now)" -v v="$(rd $B/voltage_now)" \
+      -v t="$(rd $B/temp)" -v o="$(rd $M/voltage_ocv)" -v u="$(rd /sys/class/power_supply/usb/online)" \
+      -v mah="${MAH:-0}" 'BEGIN{ printf "\"percent\":%d,\"current_ma\":%.1f,\"voltage_mv\":%d,\"ocv_mv\":%d,\"temp_c\":%.1f,\"usb\":%d,\"design_mah\":%d", p, i/1000, v/1000, o/1000, t/10, u, mah }')
+    HIST="[]"; AVG='"avg10_ma":null,"avg30_ma":null,"samples":0'
+    if [ -f "$L" ]; then
+      HIST=$("$BB" awk 'NF>=8{n++; t[n]=$1; p[n]=$3; i[n]=$4} END{ s=(n>288)?int((n+287)/288):1; printf "["; c=0;
+        for(k=1;k<=n;k++) if((n-k)%s==0){ printf "%s[%s,%d,%.0f]", (c++?",":""), t[k], p[k], i[k]/1000 } printf "]" }' "$L")
+      # uptime going backwards marks a reboot: only samples from the current boot count.
+      AVG=$("$BB" awk -v up="$UP" 'NF>=8 { if($2<last){s10=n10=s30=n30=0} last=$2; n++; if($2>up) next; a=up-$2;
+          if(a<=600){s10+=$4;n10++} if(a<=1800){s30+=$4;n30++} }
+        END{ printf "\"avg10_ma\":%s,\"avg30_ma\":%s,\"samples\":%d", (n10?sprintf("%.1f",s10/n10/1000):"null"), (n30?sprintf("%.1f",s30/n30/1000):"null"), n }' "$L")
+    fi
+    emit "{$LIVE,\"status\":\"$ST\",\"health\":\"$HE\",\"charge_type\":\"$CT\",\"profile\":\"$PROF\",$AVG,\"history\":$HIST}"
+    ;;
   *)
     fail "not supported"
     ;;

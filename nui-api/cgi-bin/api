@@ -84,30 +84,9 @@ if [ -n "$TOK" ] && [ -f "$TOKENS" ]; then
 fi
 [ "$AUTH" = 1 ] || { fail "Unauthorized" ',"auth_required":true'; exit 0; }
 
-# ---------- import SMS saved by the nui-smsrx receiver app (see nui-api/sms-receiver) ----------
-# This firmware has no default SMS app, so nothing writes incoming SMS to the inbox. The receiver app
-# saves each one as files/inbox/*.msg (date \t date_sent \t b64 address \t b64 body); root moves them
-# into content://sms/inbox here. flock: 3401 and 3405 can run at the same time.
-RXD=/data/data/io.mififorge.smsrx/files/inbox
-import_rx() {
-  ls "$RXD"/*.msg >/dev/null 2>&1 || return 0
-  "$BB" mkdir -p "$RUN"
-  (
-    "$BB" flock -n 9 || exit 0
-    for f in "$RXD"/*.msg; do
-      [ -f "$f" ] || continue
-      L=$("$BB" cat "$f")
-      D=$("$BB" printf '%s' "$L" | "$BB" cut -f1); DS=$("$BB" printf '%s' "$L" | "$BB" cut -f2)
-      "$BB" printf '%s%s' "$D" "$DS" | "$BB" grep -qE '^[0-9]+$' || { "$BB" mv "$f" "$f.bad"; continue; }
-      A=$("$BB" printf '%s' "$L" | "$BB" cut -f3 | "$BB" base64 -d 2>/dev/null)
-      B=$("$BB" printf '%s' "$L" | "$BB" cut -f4 | "$BB" base64 -d 2>/dev/null)
-      /system/bin/content insert --uri content://sms/inbox --bind "address:s:$A" --bind "body:s:$B" \
-        --bind "date:l:$D" --bind "date_sent:l:$DS" --bind read:i:0 --bind seen:i:0 >/dev/null 2>&1 \
-        && "$BB" rm -f "$f"
-    done
-  ) 9>"$RUN/import.lock"
-}
-case "$FN" in 3401|3405) import_rx ;; esac
+# ---------- import SMS saved by the nui-smsrx receiver app (see nui-api/bin/sms-import.sh) ----------
+# heal.sh also runs the import every 10 s, so messages arrive even with no browser open.
+case "$FN" in 3401|3405) /system/bin/sh /data/local/nui/bin/sms-import.sh ;; esac
 
 case "$FN" in
   # ---------- 3401: inbox list (most recent, paginated) ----------

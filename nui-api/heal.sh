@@ -26,6 +26,14 @@ if [ -x "$SRC/api/cgi-bin/api" ]; then
   fi
 fi
 
+# --- incoming SMS: import what the nui-smsrx app saved, every 10 s, even with no browser open ---
+P="$SRC/run/import-loop.pid"
+# Guard against a second loop; check the command line, since a stale pid can be reused after a reboot.
+if [ -f "$SRC/bin/sms-import.sh" ] && ! "$BB" grep -q sms-import "/proc/$("$BB" cat "$P" 2>/dev/null)/cmdline" 2>/dev/null; then
+  "$BB" setsid /system/bin/sh -c 'echo $$ > '"$P"'; while :; do /system/bin/sh '"$SRC"'/bin/sms-import.sh; sleep 10; done' \
+    </dev/null >/dev/null 2>&1 &
+fi
+
 # --- re-apply newui over the vendor app's boot-time stock asset extraction ---
 i=0
 while [ $i -lt 40 ]; do

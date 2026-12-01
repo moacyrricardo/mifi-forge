@@ -174,7 +174,8 @@
     unread: function () { return SMS._call(3405).then(function (r) { return (+r.unread) || 0; }); },
     markRead: function (id) { return SMS._call(3402, { id: id }); },
     del: function (id) { return SMS._call(3403, { id: id }); },
-    send: function (dest, text) { return SMS._call(3404, { dest: dest, text: text }); }
+    // req_id: the same id on a retry lets the sidecar answer from its 120 s dedup record instead of sending twice.
+    send: function (dest, text, reqId) { return SMS._call(3404, { dest: dest, text: text, req_id: reqId }); }
   };
   API.sms = SMS;
   // Battery (3501): live readings + 24 h history from the sidecar. Same token as Messages.

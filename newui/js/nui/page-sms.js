@@ -137,7 +137,11 @@
       var ta = $('#ta'); if (!ta || !ta.value.trim()) return;
       if (st.simAbsent) { U.toast(t('Insert a SIM to send messages'), { bad: true }); return; }
       var txt = ta.value, dest = st.cur.address, sb = $('#sendBtn'); sb.disabled = true;
-      API.sms.send(dest, txt).then(function () {
+      // One req_id per message: retrying the same text to the same number reuses it, so a send that
+      // timed out or is "not confirmed yet" is never sent twice.
+      var key = dest + '\n' + txt; if (st.reqKey !== key) { st.reqKey = key; st.reqId = Date.now(); }
+      API.sms.send(dest, txt, st.reqId).then(function () {
+        st.reqKey = null;
         st.cur.msgs.push({ id: 'local' + Date.now(), type: 2, read: 1, date: Date.now(), body: txt });
         renderDetail(); U.toast(t('Message sent'));
       }, function (e) {

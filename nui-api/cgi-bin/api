@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# nui-api — root CGI sidecar for newui backend features (SMS: funcNo 3000, 3401-3405).
+# nui-api — root CGI sidecar for newui backend features (SMS: funcNo 3000, 3401-3405; battery: 3501).
 # Run by busybox httpd on 192.168.100.1:8088. LAN-only. Reversible: lives entirely in /data/local/nui.
 # Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
 BB=/system/bin/busybox
@@ -127,7 +127,7 @@ case "$FN" in
   3404)
     DEX=/data/local/nui/bin/nui-sms.dex
     [ -f "$DEX" ] || { fail "Send helper not installed" ',"unavailable":true'; exit 0; }
-    DEST=$(jget dest); TEXT=$(jget text); RID=$(nget req_id); [ -z "$RID" ] && RID=x
+    DEST=$(jget dest); TEXT=$(jget text); RID=$(nget req_id)   # req_id: digits from the UI, optional
     "$BB" printf '%s' "$DEST" | "$BB" grep -qE '^\+?[0-9*#]{3,20}$' || { fail "bad destination"; exit 0; }
     [ -n "$TEXT" ] || { fail "empty message"; exit 0; }
     # jget returns the JSON-escaped value; decode the common escapes before encoding to base64
@@ -136,26 +136,61 @@ case "$FN" in
     B64=$("$BB" printf '%s' "$TEXT" | "$BB" base64 2>/dev/null | "$BB" tr -d '\n')
     # dry_run:1 runs the whole path (helper load, framework calls, message split) without sending.
     DRY=""; [ "$(nget dry_run)" = "1" ] && DRY="--dry-run"
+    # A real send needs a ready SIM. Dry runs skip this, so the boot warm-up works without a SIM.
+    if [ -z "$DRY" ]; then
+      SIM=$(getprop gsm.sim.state | "$BB" tr -cd 'A-Z_')
+      [ "$SIM" = READY ] || { fail "No SIM card ready (${SIM:-UNKNOWN})" ",\"sim\":\"${SIM:-UNKNOWN}\""; exit 0; }
+    fi
+    # One send at a time. A retry with the same req_id within 120 s re-checks the first send instead of
+    # sending again (record: req_id epoch since_ms parts in run/sms_dedup).
+    # (Lock via a subshell redirection: mksh marks fds opened by "exec 8>" close-on-exec, so flock
+    #  would never see them. busybox flock has no -w, hence "timeout 45 flock".)
+    (
+    "$BB" timeout 45 "$BB" flock 8 || { fail "Another message is being sent. Try again in a moment." ',"pending":true'; exit 0; }
+    NOW=$("$BB" date +%s); DEDUP="$RUN/sms_dedup"
+    QA=$("$BB" printf '%s' "$DEST" | "$BB" sed "s/'/''/g")
+    # confirm <since_ms> <tries>: on success the framework writes a sent row (type 2); poll for it every 0.5 s.
+    # (ms is built by appending "000": the device shell's arithmetic is 32-bit and seconds*1000 overflows.)
+    confirm() {
+      ID=""; c=0
+      while [ $c -lt "$2" ]; do
+        ID=$("$SQL" "$DB" "SELECT _id FROM sms WHERE type=2 AND address='$QA' AND date>=$1 ORDER BY _id DESC LIMIT 1;" 2>/dev/null)
+        [ -n "$ID" ] && return 0; "$BB" usleep 500000; c=$((c+1))
+      done
+    }
+    if [ -n "$RID" ] && [ -z "$DRY" ] && [ -f "$DEDUP" ]; then
+      PREV=$("$BB" awk -v r="$RID" -v now="$NOW" '$1==r && now-$2<=120 {l=$0} END{print l}' "$DEDUP")
+      if [ -n "$PREV" ]; then
+        PS=$("$BB" printf '%s' "$PREV" | "$BB" awk '{print $3}'); PP=$("$BB" printf '%s' "$PREV" | "$BB" awk '{print $4}')
+        confirm "$PS" 6
+        if [ -n "$ID" ]; then emit "{\"sent\":true,\"parts\":$PP,\"id\":$ID,\"dedup\":true}"
+        else fail "Already sent once and not confirmed yet. Check the conversation before trying again." ',"pending":true,"dedup":true'; fi
+        exit 0
+      fi
+    fi
     # Private Dalvik cache: keeps the optimized dex inside /data/local/nui (not /data/dalvik-cache),
     # so removing /data/local/nui leaves nothing behind.
     [ -d "$RUN/dalvik/dalvik-cache" ] || { "$BB" mkdir -p "$RUN/dalvik/dalvik-cache"; "$BB" chown 1001:1001 "$RUN/dalvik/dalvik-cache"; }
+    SINCE="$((NOW - 5))000"
     # Run as radio (uid 1001, owner of com.android.phone): Android 4.4's SMSDispatcher refuses to send
     # when the calling uid has no package ("Can't get calling app package name"), which is the case for root.
-    OUT=$(ANDROID_DATA="$RUN/dalvik" CLASSPATH="$DEX" /system/xbin/su 1001 /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" $DRY 2>&1)
+    # The text goes in on stdin ("-"), never on the command line, so it can't be seen in ps.
+    OUT=$("$BB" printf '%s' "$B64" | ANDROID_DATA="$RUN/dalvik" CLASSPATH="$DEX" /system/xbin/su 1001 \
+      /system/bin/app_process /system/bin NuiSmsSend "$DEST" - "${RID:-x}" $DRY 2>&1)
     PARTS=$(echo "$OUT" | "$BB" grep -oE 'parts=[0-9]+' | "$BB" head -1 | "$BB" grep -oE '[0-9]+'); [ -z "$PARTS" ] && PARTS=0
     if echo "$OUT" | "$BB" grep -q '^SENT'; then
-      # SENT only means the SMS service accepted it. On success the framework writes a sent row (type 2);
-      # wait up to 10 s for it before reporting delivery to the network. (ms built by appending "000":
-      # the device shell's arithmetic is 32-bit, and epoch seconds * 1000 overflows it.)
-      SINCE="$((NOW - 5))000"; QA=$("$BB" printf '%s' "$DEST" | "$BB" sed "s/'/''/g"); ID=""; i=0
-      while [ $i -lt 20 ]; do
-        ID=$("$SQL" "$DB" "SELECT _id FROM sms WHERE type=2 AND address='$QA' AND date>=$SINCE ORDER BY _id DESC LIMIT 1;" 2>/dev/null)
-        [ -n "$ID" ] && break; "$BB" usleep 500000; i=$((i+1))
-      done
+      # Record it before waiting, so a retry that arrives meanwhile re-checks instead of resending.
+      if [ -n "$RID" ]; then
+        { [ -f "$DEDUP" ] && "$BB" awk -v now="$NOW" 'now-$2<=120' "$DEDUP"; echo "$RID $NOW $SINCE $PARTS"; } > "$DEDUP.tmp"
+        "$BB" mv "$DEDUP.tmp" "$DEDUP"
+      fi
+      # SENT only means the SMS service accepted it: wait up to 10 s for the sent row before reporting success.
+      confirm "$SINCE" 20
       if [ -n "$ID" ]; then emit "{\"sent\":true,\"parts\":$PARTS,\"id\":$ID}"
       else fail "Not confirmed by the network yet. Check the conversation before sending again." ',"pending":true'; fi
     elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"
     else fail "send failed"; fi
+    ) 8>"$RUN/send.lock"
     ;;
   # ---------- 3501: battery (live sysfs readings + 24 h history from bin/battery-sample.sh) ----------
   # Read-only. current: + = discharging, - = charging. design_mah comes from the BMS profile name

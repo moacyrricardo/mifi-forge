@@ -1,5 +1,6 @@
 // nui-sms send helper. Runs on the MF800 as the radio user (uid 1001):
-//   su 1001 app_process /system/bin NuiSmsSend <dest> <b64text> <reqId> [--dry-run]
+//   su 1001 app_process /system/bin NuiSmsSend <dest> <b64text|-> <reqId> [--dry-run]
+// With "-" the base64 text is read from stdin, so the message never appears in ps / /proc/<pid>/cmdline.
 // Pure reflection against the Android framework so it compiles with only the JDK (no android.jar).
 // It calls the isms service directly instead of SmsManager: SmsManager sends the caller's package name,
 // which is null under app_process, and AppOps then refuses SEND_SMS. Sending as radio and naming its
@@ -21,7 +22,14 @@ public class NuiSmsSend {
 
     // Base64 decode via android.util.Base64 (NO_WRAP=2, but DEFAULT=0 is fine for one line)
     Class<?> b64 = Class.forName("android.util.Base64");
-    byte[] raw = (byte[]) b64.getMethod("decode", String.class, int.class).invoke(null, args.get(1), 0);
+    String enc = args.get(1);
+    if ("-".equals(enc)) {
+      java.io.ByteArrayOutputStream in = new java.io.ByteArrayOutputStream();
+      byte[] buf = new byte[4096]; int n;
+      while ((n = System.in.read(buf)) > 0) in.write(buf, 0, n);
+      enc = new String(in.toByteArray(), "US-ASCII").trim();
+    }
+    byte[] raw = (byte[]) b64.getMethod("decode", String.class, int.class).invoke(null, enc, 0);
     String text = new String(raw, "UTF-8");
 
     // Some framework paths want a Looper on the thread; best-effort, ignore if unavailable.

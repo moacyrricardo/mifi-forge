@@ -27,7 +27,8 @@ data). Regenerate with <a href="newui/tools/before-after/"><code>newui/tools/bef
 - **A responsive replacement web UI** (`newui/`) — phone-first, light/dark, EN/中文, with honest
   no-SIM / offline states. A drop-in for the stock Jetty web panel.
 - **A tiny root backend sidecar** (`nui-api/`) — a `busybox httpd` CGI on a LAN-only port that
-  adds features the stock API lacks: **SMS send and receive** (inbox, read, delete), with a roadmap for client
+  adds features the stock API lacks: **SMS send and receive** (inbox, read, delete) and a **Battery page**
+  (exact charge, power draw, time-left estimate, 24 h history), with a roadmap for client
   access-control, live LTE signal, DNS ad-block, data-usage quotas, and more
   ([`docs/ui-improve.md`](docs/ui-improve.md)).
 - **Reversible persistence.** Nothing is flashed. Everything lives under `/data/local/nui`, and a
@@ -143,7 +144,8 @@ Browser (http://192.168.100.1)
 - **Fails soft.** If the sidecar is down, the UI hides the add-on features and every stock feature
   keeps working.
 
-Live today, verified with a SIM: SMS inbox, mark-read, delete, unread count and send (`3401–3405`).
+Live today, verified with a SIM: SMS inbox, mark-read, delete, unread count and send (`3401–3405`),
+and battery readings with history (`3501`).
 Incoming SMS also needs a small receiver app; see [Enabling SMS](#enabling-sms-on-the-device).
 The rest of the roadmap and its endpoint ranges are in
 [`docs/ui-improve.md`](docs/ui-improve.md), and the SMS contracts in

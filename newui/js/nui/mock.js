@@ -137,8 +137,32 @@
     }
   }
 
+  /* Sidecar (funcNo 3000+) mock. 3501 battery: a plausible discharge over the last 6 h. */
+  function side(fn) {
+    return new Promise(function (resolve) {
+      setTimeout(function () {
+        if (fn === 3501) {
+          var now = Math.floor(Date.now() / 1000), hist = [], sc = scenario(), charging = sc === 'nosim';
+          for (var k = 72; k >= 0; k--) {
+            var p = charging ? Math.min(100, 38 + Math.round((72 - k) * 0.8)) : Math.max(5, 64 - Math.round((72 - k) * 0.33));
+            hist.push([now - k * 300, p, charging ? -620 : 310 + Math.round(Math.sin(k / 3) * 40)]);
+          }
+          var last = hist[hist.length - 1];
+          return resolve({ percent: last[1], current_ma: last[2], voltage_mv: charging ? 4012 : 3801, ocv_mv: charging ? 3950 : 3836,
+            temp_c: 33.4, usb: charging ? 1 : 0, design_mah: 2100, status: charging ? 'Charging' : 'Discharging', health: 'Good',
+            charge_type: charging ? 'Fast' : 'N/A', profile: 'qrd_skui_4v35_2100mah',
+            avg10_ma: charging ? -615 : 322, avg30_ma: charging ? -630 : 318, samples: hist.length, history: hist });
+        }
+        if (fn === 3401) return resolve({ messages: [] });
+        if (fn === 3405) return resolve({ unread: 0 });
+        resolve({});
+      }, 150);
+    });
+  }
+
   W.NUI_MOCK = {
     SCENARIOS: SCENARIOS,
+    sms: side,
     reset: function () { try { sessionStorage.removeItem(K); } catch (e) {} },
     handle: function (q) {
       return new Promise(function (resolve, reject) {

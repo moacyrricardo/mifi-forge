@@ -16,6 +16,7 @@
     { id: 'sms', icon: 'mail', label: 'Messages', group: 'Connection' },
     { id: 'wifi', icon: 'wifi', label: 'Wi-Fi network', group: 'Wi-Fi', tab: 'Wi-Fi' },
     { id: 'devices', icon: 'devices', label: 'Connected devices', group: 'Wi-Fi', tab: 'Devices' },
+    { id: 'battery', icon: 'battery', label: 'Battery', group: 'System' },
     { id: 'device', icon: 'chip', label: 'Device', group: 'System' },
     { id: 'password', icon: 'lock', label: 'Admin password', group: 'System' },
     { id: 'help', icon: 'help', label: 'Help', group: 'System' }

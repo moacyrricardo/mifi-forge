@@ -177,6 +177,8 @@
     send: function (dest, text) { return SMS._call(3404, { dest: dest, text: text }); }
   };
   API.sms = SMS;
+  // Battery (3501): live readings + 24 h history from the sidecar. Same token as Messages.
+  API.battery = function () { return SMS._call(3501); };
 
   function normMac(s) { return String(s || '').trim().toUpperCase().replace(/-/g, ':'); }
   function normList(a) {

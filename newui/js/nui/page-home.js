@@ -78,7 +78,8 @@
       var batt = !r ? '—' : chg ? t('Charging') : (lvl >= 1 && lvl <= 4 ? t('{n} of 4 bars', { n: lvl }) : t('Low'));
       $('#hotCard', view).innerHTML =
         '<h2>' + U.icon('chip') + esc(t('Hotspot')) + '</h2><dl class="kv">' +
-        kv(t('Battery'), batt) + kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), connected() ? w.IP : '') +
+        '<dt>' + esc(t('Battery')) + '</dt><dd>' + esc(batt) + '</dd><dd class="act"><a class="btn ghost sm" href="#battery">' + esc(t('Details')) + '</a></dd>' +
+        kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), connected() ? w.IP : '') +
         kv(t('DNS'), [w.dns1, w.dns2].filter(Boolean).join(', ')) + kv(t('Firmware'), U.ss('fwversion')) + '</dl>';
 
       $('#age', view).textContent = NUI.radio.okAt ? U.ago(NUI.radio.okAt) : '';

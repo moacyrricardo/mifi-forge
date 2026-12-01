@@ -21,9 +21,10 @@ data). Regenerate with <a href="newui/tools/before-after/"><code>newui/tools/bef
 
 ## What it does
 
-- **Root, the non-destructive way.** These units ship Android in an *engineering* build, so
-  `adb` already runs as root — you just flip the vendor's own factory USB-debugging toggle
-  (`POST /ajax {"funcNo":2001}`). No exploit, no bootloader unlock. See [`docs/device.md`](docs/device.md).
+- **Root, the non-destructive way.** These units ship a `userdebug` Android build, so `adb` already
+  runs as root once the vendor's hidden USB-debugging switch is turned on (`POST /ajax {"funcNo":2001}`,
+  what the hidden `usbdebug.html` page does). No exploit, no bootloader unlock. **This switch was found
+  by others**, not by this project: see [Prior work and credits](#prior-work-and-credits).
 - **A responsive replacement web UI** (`newui/`) — phone-first, light/dark, EN/中文, with honest
   no-SIM / offline states. A drop-in for the stock Jetty web panel.
 - **A tiny root backend sidecar** (`nui-api/`) — a `busybox httpd` CGI on a LAN-only port that
@@ -190,6 +191,41 @@ wasn't built for (notably US LTE on export units — see [`docs/research.md`](do
 - Device-specific dumps (which contain IMEI / MACs / SSIDs) are **not** committed.
 - This is a tool for **owners to customize their own hardware**. Everything is reversible and
   non-destructive by design. Use at your own risk.
+
+## Prior work and credits
+
+This project stands on other people's work. Where we overlap with them, they got there first.
+
+- **[restuhaqza/mf800-modem-research](https://github.com/restuhaqza/mf800-modem-research)** (MIT) is
+  earlier work on this same MF800 (dated Sep–Oct 2026). It already deploys a custom web UI into the
+  vendor Jetty docroot. A helper APK there serves a REST API with SMS, USSD and battery, and its notes
+  include a `funcNo` table with 2001. mifi-forge was built without reading it first. We found it
+  afterwards, in a prior-art check. The approaches differ: here it's a busybox CGI sidecar, a tiny
+  SMS receiver app plus a provider import, and iptables access control. But the idea of a better UI and
+  backend on the stock firmware is theirs too. If you're choosing a starting point, look at both.
+- **The USB-debugging backdoor:** `usbdebug.html` was documented by the community on the
+  [AlienWolfX UZ801 wiki](https://github.com/AlienWolfX/UZ801-USB_MODEM/wiki/Introduction) and in
+  [Rayhunter discussion #479](https://untitaker.github.io/rayhunter-discussions-mirror/discussions/479.html)
+  (Tunas1337, 2025). The direct `POST /ajax {"funcNo":2001}` call comes from EFF's
+  **[Rayhunter](https://github.com/EFForg/rayhunter)** UZ801 installer
+  ([`installer/src/uz801.rs`](https://github.com/EFForg/rayhunter/blob/main/installer/src/uz801.rs),
+  [device page](https://efforg.github.io/rayhunter/uz801.html)).
+- **[danyaPostfactum/MifiService](https://github.com/danyaPostfactum/MifiService)** patches the vendor
+  `MifiService.apk` to add signal and cell details to the stock UI. That's the APK-patching route this
+  project avoids.
+- **Hardware references:** [PTHyperdrive/MF800-H907Pro](https://github.com/PTHyperdrive/MF800-H907Pro)
+  (MF800/H907Pro teardown), [OpenStick device identification](https://openstick.org/getting-started/device-identification/),
+  [u0d7i/uz801](https://github.com/u0d7i/uz801).
+- **Replacing the OS instead** (a different route; this project flashes nothing):
+  [OpenStick](https://github.com/OpenStick/OpenStick) and
+  [OpenStick-Builder](https://github.com/kinsamanka/OpenStick-Builder) (Debian),
+  [HandsomeMod](https://github.com/HandsomeMod/HandsomeMod) and
+  [hkfuertes/msm8916-openwrt](https://github.com/hkfuertes/msm8916-openwrt) (OpenWrt),
+  [postmarketOS](https://gitlab.com/postmarketOS/pmaports),
+  [lk2nd](https://github.com/msm8916-mainline/lk2nd), and [bkerler/edl](https://github.com/bkerler/edl)
+  for backups. [`docs/android-update.md`](docs/android-update.md) compares them.
+
+Every research doc in [`docs/`](docs/) lists its own sources.
 
 ## License
 

@@ -35,6 +35,10 @@
   US carriers mainly use B2/4/12/13/14/66/71, so the US failure is most likely a hardware band limit, not a setting.
 
 ## Getting ADB (UZ801 method, from EFF Rayhunter installer `installer/src/uz801.rs`)
+> Credit: the hidden `usbdebug.html` switch was documented by the community (AlienWolfX UZ801 wiki;
+> Rayhunter discussion #479, Tunas1337, 2025). The raw `/ajax {"funcNo":2001}` call is from Rayhunter's
+> `uz801.rs`. Earlier MF800 work with a custom UI, SMS and battery: restuhaqza/mf800-modem-research.
+> See README "Prior work and credits".
 - `POST http://192.168.100.1/ajax`, body `{"funcNo":2001}`, Referer `http://192.168.100.1/usbdebug.html`.
 - After that, USB re-enumerates as `05c6:90b6` (or `05c6:9024` on some units) with ADB.
 - Root: `setprop service.adb.root 1; busybox killall adbd` (reported working on A8-E).

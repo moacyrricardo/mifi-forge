@@ -89,14 +89,14 @@ ADB recovery path.
 - **Device nicknames** are kept in this browser's localStorage, keyed by MAC address. There is
   no backend for them.
 
-## Access control (new backend hook, not in stock firmware)
+## Access control (nui-api sidecar, funcNo 3001–3005)
 
 The Devices page has per-client **Disconnect** and **Block** actions plus a **block list / allow
-list** switch. These call a proposed new range of funcNo values on the same `/ajax` endpoint.
-If `3001` doesn't answer with `flag "1"` and a valid `mode`, the controls are hidden and the page
-explains why. If 3001 fails at the transport level (no answer, HTTP error, non-JSON body), only the
-access-control part is affected: the last known policy is kept (or none is shown), and the client
-list and DNS keep working.
+list** switch. They call funcNo 3001–3005 on the nui-api sidecar (`:8088`, same token as Messages),
+implemented in [`../nui-api/bin/acl.sh`](../nui-api/bin/acl.sh). The design is in
+[`../docs/architecture.md`](../docs/architecture.md) §5. If `3001` doesn't answer with a valid `mode`
+(stock firmware, add-on absent), the controls are hidden and the page explains why. If it fails at
+the transport level, only the access-control part is affected.
 
 | funcNo | Purpose | Request | Reply `results[0]` / expectations |
 |---:|---|---|---|
@@ -106,11 +106,12 @@ list and DNS keep working.
 | 3004 | Remove MAC | `list`, `mac` | ack. Removing from `allow` while in allow mode should deauthenticate that client |
 | 3005 | Disconnect | `mac` | ack. `hostapd_cli -p /data/misc/wifi/hostapd -i wlan0 deauthenticate <MAC>`; the client may rejoin |
 
-The UI already refuses to block or disconnect `your_mac` and USB clients (`media` matching
-usb/rndis). When switching to allow mode it first adds every connected Wi-Fi client plus
-`your_mac` to the allow list. **The backend should enforce the same guards.** Background on what
-the device supports today (hostapd ACL plumbing, ebtables, the 10-client cap living in
-`com.mifiservice.hello` rather than hostapd): see the device findings.
+The UI refuses to block or disconnect `your_mac` and USB clients, and before switching to allow
+mode it adds every connected Wi-Fi client plus `your_mac` to the allow list. **The backend enforces
+the same guards.** As built, enforcement is iptables MAC matching plus `hostapd_cli deauthenticate`,
+not hostapd's accept/deny files or ebtables (the kernel has no ebtables filter table), so the
+`macaddr_acl`/`hostapd.deny` notes in the table describe the original proposal. In allow mode,
+unlisted devices can still join the Wi-Fi but get no internet.
 
 ## Mock mode (offline development)
 

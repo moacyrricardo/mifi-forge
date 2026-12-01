@@ -1,6 +1,6 @@
 // nui-sms send helper. Runs on the MF800 via: app_process /system/bin NuiSmsSend <dest> <b64text> <reqId> [--dry-run]
 // Pure reflection against the Android framework so it compiles with only the JDK (no android.jar).
-// Dexed with d8 --min-api 19; invoked by the nui-api sidecar funcNo 3404.
+// Dexed by build.sh (dx --min-sdk-version=19); invoked by the nui-api sidecar funcNo 3404.
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;

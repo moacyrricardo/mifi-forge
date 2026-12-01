@@ -635,18 +635,15 @@ public final class NuiSmsSend {
 
 ### 4.3 Build Pipeline, Stash Location & Dalvik Cache Hygiene
 
-- **Host build (produces ~4–6 KB `nui-sms.dex`):**
-  1. Compile against Android API 19 `android.jar` plus a 5-line compile-only stub for hidden `android.app.ActivityThread` (`systemMain()` / `getSystemContext()`):
-     ```sh
-     javac --release 7 -cp android-19.jar:stubs/ -d build/ NuiSmsSend.java
-     ```
-  2. Package into Dalvik DEX version `035` (Android 4.4 Dalvik rejects DEX `037+`!):
-     ```sh
-     d8 --min-api 19 --output build/ build/NuiSmsSend*.class
-     # (or legacy: dx --dex --output=build/nui-sms.dex build/)
-     mv build/classes.dex build/nui-sms.dex
-     ```
-  3. Verify bytecode header (`dex\n035\0`) and symbols on-device with `/system/xbin/dexdump /data/local/nui/bin/nui-sms.dex`.
+- **Host build:** run [`nui-api/sms-helper/build.sh`](../nui-api/sms-helper/build.sh). It needs only a JDK and
+  `dx` (`sudo apt install -y dalvik-exchange`; Ubuntu doesn't package `d8`).
+  1. `javac --release 8` compiles `NuiSmsSend.java`. The shipped helper reaches `SmsManager` and
+     `Base64` through reflection, so no `android.jar` or hidden-API stubs are needed (this replaces the
+     `android-19.jar` + `ActivityThread` stub design sketched in §4.1).
+  2. `dx --dex --min-sdk-version=19` packages it as `build/nui-sms.dex` (about 2.7 KB). The class has no
+     lambdas, so `dx` accepts Java 8 bytecode.
+  3. The script checks the header is `dex\n035\0`. Android 4.4 Dalvik rejects DEX `037+`.
+  4. Optional on-device check: `/system/xbin/dexdump /data/local/nui/bin/nui-sms.dex`.
 - **On-device stash:**
   - Binary: `/data/local/nui/bin/nui-sms.dex` (`chown root:root`, `chmod 644`, `chcon u:object_r:system_file:s0`).
   - **Isolated Dalvik cache (`ANDROID_DATA`):** Setting `ANDROID_DATA=/data/local/nui/run/dalvik` (after `mkdir -p /data/local/nui/run/dalvik/dalvik-cache`) causes Dalvik to cache the optimized `.odex` inside `/data/local/nui/run/` rather than `/data/dalvik-cache/`. Deleting `/data/local/nui` leaves **zero residual `.odex` files** on `/data`.

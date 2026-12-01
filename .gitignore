@@ -22,3 +22,7 @@ newui/.test/
 newui/tools/.shots/
 __pycache__/
 *.pyc
+
+# SMS helper build output
+nui-api/sms-helper/build/
+*.dex

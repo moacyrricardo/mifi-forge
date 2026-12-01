@@ -163,7 +163,17 @@ case "$FN" in
     # when the calling uid has no package ("Can't get calling app package name"), which is the case for root.
     OUT=$(ANDROID_DATA="$RUN/dalvik" CLASSPATH="$DEX" /system/xbin/su 1001 /system/bin/app_process /system/bin NuiSmsSend "$DEST" "$B64" "$RID" $DRY 2>&1)
     PARTS=$(echo "$OUT" | "$BB" grep -oE 'parts=[0-9]+' | "$BB" head -1 | "$BB" grep -oE '[0-9]+'); [ -z "$PARTS" ] && PARTS=0
-    if echo "$OUT" | "$BB" grep -q '^SENT'; then emit "{\"sent\":true,\"parts\":$PARTS}"
+    if echo "$OUT" | "$BB" grep -q '^SENT'; then
+      # SENT only means the SMS service accepted it. On success the framework writes a sent row (type 2);
+      # wait up to 10 s for it before reporting delivery to the network. (ms built by appending "000":
+      # the device shell's arithmetic is 32-bit, and epoch seconds * 1000 overflows it.)
+      SINCE="$((NOW - 5))000"; QA=$("$BB" printf '%s' "$DEST" | "$BB" sed "s/'/''/g"); ID=""; i=0
+      while [ $i -lt 20 ]; do
+        ID=$("$SQL" "$DB" "SELECT _id FROM sms WHERE type=2 AND address='$QA' AND date>=$SINCE ORDER BY _id DESC LIMIT 1;" 2>/dev/null)
+        [ -n "$ID" ] && break; "$BB" usleep 500000; i=$((i+1))
+      done
+      if [ -n "$ID" ]; then emit "{\"sent\":true,\"parts\":$PARTS,\"id\":$ID}"
+      else fail "Not confirmed by the network yet. Check the conversation before sending again." ',"pending":true'; fi
     elif [ -n "$DRY" ] && echo "$OUT" | "$BB" grep -q '^DRYRUN ok'; then emit "{\"sent\":false,\"dry_run\":true,\"parts\":$PARTS}"
     else fail "send failed"; fi
     ;;

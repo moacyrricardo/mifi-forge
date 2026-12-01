@@ -82,6 +82,21 @@ Verified across a real reboot: the new UI and the sidecar both come up and SELin
 - **Fully pristine:** also remount `/system` rw and
   `cat /data/local/nui/initmifiservice.sh.orig > /system/bin/initmifiservice.sh` (do this *before*
   deleting the stash), then remount ro and reboot.
+- **SMS settings** (only if you enabled SMS, see below): `adb shell 'rm /data/local.prop; settings delete secure sms_default_application'`, then reboot.
+
+### Enabling SMS on the device
+
+The stock firmware is built as a data-only device: Android's SMS support is switched off, so the
+phone stack confirms every incoming SMS to the carrier and then **throws it away**, and refuses
+sends. Two changes outside `/data/local/nui` turn it on:
+
+1. `/data/local.prop` (root, `644`) with `telephony.sms.receive=true` and `telephony.sms.send=true`.
+   Debuggable (`userdebug`) builds load this file early in boot, before the phone process starts.
+2. `settings put secure sms_default_application com.android.mms`. On Android 4.4 only the
+   **default SMS app** saves incoming messages; with none set they are broadcast and dropped.
+
+Sending also needs the helper to run as the `radio` user and name `com.android.phone` as the caller.
+`nui-api` does that already; [`docs/sms-management.md`](docs/sms-management.md) has the details.
 
 ## Why a sidecar backend
 

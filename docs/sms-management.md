@@ -808,3 +808,32 @@ The `nui-api` sidecar + SMS read/manage endpoints are built, deployed, and teste
   the `flock` + 120 s `req_id` dedup, `busybox timeout 35`, the SIM-ready pre-flight, and passing the body
   over stdin (today it goes in argv, so it shows briefly in `ps`). These matter once a SIM is in.
 - **Still to do:** a real send with a SIM (Phase B), and a reboot to confirm the boot warm-up.
+
+## BUILD LOG — SIM inserted: receive and send working (2026-11-30)
+With a Vivo SIM (724/10, LTE) the first real tests exposed three blockers. None showed up without a SIM.
+- **Incoming SMS was discarded.** Radio log: `Received short message on device which doesn't support
+  receiving SMS. Ignored.` followed by `SMS_ACKNOWLEDGE true`, so the carrier considers it delivered and
+  it is lost. The framework's `config_sms_capable` is false on this build. **Fix:** `/data/local.prop`
+  (root, `644`) with `telephony.sms.receive=true` and `telephony.sms.send=true`. It loads at boot because
+  `ro.debuggable=1`. Verified with `getprop` after a reboot.
+- **Accepted but still not saved.** With receiving on, the message reached `content://raw`, was broadcast,
+  and was deleted again: on 4.4 only the default SMS app writes the inbox, and
+  `sms_default_application` was `null`. **Fix:** `settings put secure sms_default_application com.android.mms`.
+  Not yet verified with a new incoming SMS.
+- **Send was refused twice** (and 3404 wrongly reported `sent:true` the first time):
+  1. As root: `SMSDispatcher: Can't get calling app package name: refusing to send SMS`. Uid 0 owns no
+     package. **Fix:** 3404 runs the helper with `/system/xbin/su 1001` (radio, owner of `com.android.phone`).
+  2. As radio through `SmsManager`: `SecurityException: null from uid 1001 not allowed to perform SEND_SMS`.
+     `SmsManager` passes the caller's package, which is null under `app_process`. **Fix:** the helper calls
+     `isms.sendMultipartText(callingPkg, ...)` directly with `com.android.phone` (`NUI_SMS_PKG` overrides).
+  - Result: `SEND_SMS { mMessageRef = 164, mErrorCode = -1 }` and a type-2 (sent) row in `mmssms.db`.
+- **Dalvik cache ownership:** the helper now runs as radio, so `run/dalvik/dalvik-cache` is owned by
+  `1001` and `heal.sh` warms it as radio. A stale root-owned `nui-sms.dex` odex made radio abort
+  (`Aborted`) until it was removed.
+- **Open:**
+  - 3404 still reports `sent:true` when the SMS service *accepts* the message, not when the network
+    confirms it. It should read the result back from `mmssms.db` (type 2 sent / type 5 failed).
+  - `/data/local/nui` and its subfolders are world-writable (`777`). `heal.sh` runs as root at boot, so
+    this should be tightened to `755`.
+  - Revert now also needs `rm /data/local.prop` and `settings delete secure sms_default_application`
+    (in the README).

@@ -1,5 +1,9 @@
 # 001 — Wi-Fi repeater (Wi-Fi uplink) mode
 
+> **Design reference:** [`001-assets/wifi-repeater-mockup.html`](001-assets/wifi-repeater-mockup.html):
+> a clickable mockup of the UI, cloned from the real `newui` and using made-up data. It is the source of
+> truth for the screens. Where this spec disagrees with it, this spec wins; see §5 under Implementation.
+
 ## Context
 
 Today the MF800 gets its internet from 4G and shares it over its own hotspot. The idea is to let it
@@ -191,8 +195,9 @@ about 20 s.
 
 ### 5. UI (`newui/js/nui/`)
 
-- Implement the mockup `newui/mockups/wifi-repeater.html` (uncommitted at the time of writing; commit
-  it with the UI work):
+- Implement the mockup [`001-assets/wifi-repeater-mockup.html`](001-assets/wifi-repeater-mockup.html).
+  Open it in a browser. The dock in the bottom-right corner switches between states, and "ⓘ annotations"
+  shows what was cloned from the real UI and what was invented. It covers:
   - an "Internet source" page
   - scan and join screens
   - an uplink card
@@ -227,6 +232,13 @@ about 20 s.
 - **Hotspot settings while repeating.** Changing the Wi-Fi name or password from the UI goes through the
   vendor's `/ajax`, which restarts the hotspot through Android. In repeater mode the sidecar must handle
   these itself: rewrite `nui-hostapd.conf` and restart our `hostapd`. Not designed in detail yet.
+- **Open UI questions** carried over from the mockup:
+  1. Should "Mobile network" move off the phone tab bar to make room for "Internet source", or should
+     the uplink live inside the Wi-Fi tab?
+  2. When a network is joined while the mode is "4G only", should the mode switch to "Wi-Fi, 4G backup"
+     automatically? The mockup does this.
+  3. Should the device detect open upstream networks that have a sign-in (captive) page, or only warn
+     about them?
 - **Switching between 4G and Wi-Fi drops hotspot clients for a few seconds.** The driver has to be
   reloaded either way.
 - **The `com.mififorge.REPEATER` broadcast is unprotected,** like the vendor's own

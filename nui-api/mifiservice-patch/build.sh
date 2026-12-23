@@ -90,10 +90,12 @@ fp=$(openssl x509 -in "$KEYS/platform.x509.pem" -noout -fingerprint -sha256 | se
 WORK="$CACHE/work"   # reused: apktool -f overwrites the tree on every run
 umask 077
 mkdir -p "$WORK"
-# -r keeps resources as they are; --force-manifest decodes the manifest so versionCode can be raised.
-java -jar "$APKTOOL" d -q -r --force-manifest -f -o "$WORK/tree" "$APK"
+# -r keeps resources and the manifest binary (apktool 3.x has no --force-manifest), so the smali edits
+# go through apktool and the versionCode is raised afterwards in the binary manifest itself.
+java -jar "$APKTOOL" d -q -r -f -o "$WORK/tree" "$APK"
 python3 "$HERE/patch-mifiservice.py" "$WORK/tree" --version-code "$VC"
 java -jar "$APKTOOL" b -q -o "$WORK/unsigned.apk" "$WORK/tree"
+python3 "$HERE/axml-versioncode.py" "$WORK/unsigned.apk" "$VC"
 
 # jarsigner wants a keystore: wrap the pk8 key + certificate in a throwaway PKCS#12.
 openssl pkcs8 -inform DER -nocrypt -in "$KEYS/platform.pk8" -out "$WORK/key.pem"

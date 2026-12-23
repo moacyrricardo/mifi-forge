@@ -590,6 +590,36 @@ t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only() {
   hasnt "$W/iprules" "^89:"
 }
 
+t_rollback_check_without_ui() {
+  # S10: the new vendor app never starts Jetty. Installing needs "stock verified"; rolling back must not.
+  "$S/_spawn" guard "sh repeater-guard-loop" > "$NUI/run/guard.pid"   # the rule guard keeps running ...
+  "$S/_spawn" httpd "busybox httpd -p 192.168.100.1:8088" >/dev/null  # ... and so does the sidecar
+  rm "$W/ui_ok"
+  eq "$(rep handoff-check)" "stock hotspot not verified" "install precondition needs the UI"
+  eq "$(rep handoff-check --rollback)" ok "rollback precondition doesn't"
+  eq "$(rep stock-check)" "Jetty not answering on 192.168.100.1" "stock-check says what is missing"
+  no rep stock-check >/dev/null
+  touch "$W/ui_ok"
+  eq "$(rep stock-check)" ok "stock verified after the restore"
+}
+
+t_rollback_check_refused_while_radio_is_ours() {
+  connect_home
+  eq "$(rep handoff-check --rollback)" "flag present" "a running session"
+  tok=$(rep hold); rep stop --token "$tok" >/dev/null
+  eq "$(rep handoff-check --rollback)" ok "after the installer's stop"
+  "$S/_spawn" wpa_supplicant "wpa_supplicant -i wlan1" > "$NUI/run/repeater/wpa.pid"
+  eq "$(rep handoff-check --rollback)" "our wpa_supplicant running" "our wpa_supplicant"
+  kill_one=$(cat "$NUI/run/repeater/wpa.pid"); mv "$W/proc/$kill_one" "$W/dead/$kill_one"
+  "$S/_spawn" udhcpc "udhcpc -i wlan1" > "$NUI/run/repeater/udhcpc.pid"
+  eq "$(rep handoff-check --rollback)" "our udhcpc running" "our udhcpc"
+  kill_one=$(cat "$NUI/run/repeater/udhcpc.pid"); mv "$W/proc/$kill_one" "$W/dead/$kill_one"
+  "$S/_spawn" ensure "/system/bin/sh /data/local/nui/bin/repeater.sh ensure" > "$NUI/run/ensure.pid"
+  ENSURE_WAIT=1; export ENSURE_WAIT
+  eq "$(rep handoff-check --rollback)" "watchdog loop running" "the watchdog loop"
+  unset ENSURE_WAIT
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -602,7 +632,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
          t_pending_after_interrupted_transition_does_not_resume t_r2c_removes_flag_first_even_if_rmmod_hangs \
-         t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only; do
+         t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
+         t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

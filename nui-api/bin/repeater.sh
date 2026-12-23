@@ -13,7 +13,9 @@
 #   repeater.sh request mode <4g|wifi|wifi_backup>                            sidecar 3604
 #   repeater.sh request forget <ssid>                                         sidecar 3603
 #   repeater.sh block-sync                 make nui_nocell match the committed mode (heal.sh's first pass)
-#   repeater.sh handoff-check              exit 0 only in a verified stock handoff (install.sh, before any package change)
+#   repeater.sh handoff-check [--rollback] exit 0 only when the radio is exclusively the vendor's and (without
+#                                          --rollback) stock is verified (install.sh, before a package change)
+#   repeater.sh stock-check                "ok", or which part of "stock verified" is missing
 #   repeater.sh scan                       nearby networks (3601): "ssidhex<TAB>dBm<TAB>MHz<TAB>security" per line,
 #                                          or "unavailable" while the repeater is off (the stock AP-mode driver can't scan)
 #
@@ -87,6 +89,7 @@ GUARD_FAILS=${GUARD_FAILS:-2}      # consecutive incomplete guard passes before 
 HOLD_WAIT=${HOLD_WAIT:-410}
 HOLD_MAX=${HOLD_MAX:-1800}
 HANDOFF_WAIT=${HANDOFF_WAIT:-60}
+ENSURE_WAIT=${ENSURE_WAIT:-10}     # handoff-check: how long the watchdog loop gets to exit (it does under a hold)
 PROBE_EVERY=${PROBE_EVERY:-5}
 PROBE_MISSES=${PROBE_MISSES:-6}
 DL_LADDER1=${DL_LADDER1:-30}; DL_LADDER2=${DL_LADDER2:-60}
@@ -965,11 +968,36 @@ status_body() {
   echo "backoff_next=$(bb sed -n 's/^next=//p' "$ST/backoff" 2>/dev/null)"
 }
 
-handoff_body() { # install.sh's pre-package check, under the radio lock: nothing of ours anywhere, stock verified
+# install.sh's pre-package checks, under the radio lock (S10).
+#   handoff-check              before installing a NEW vendor app: radio exclusively the vendor's + stock verified
+#   handoff-check --rollback   before restoring the backup: radio exclusively the vendor's; the UI answering is
+#                              NOT required (the replacement may be exactly what broke Jetty)
+# "Exclusively the vendor's": no flag, empty journal, no recovery/commit file, and none of OUR radio
+# processes: our hostapd, wpa_supplicant, udhcpc on wlan1 (and no wlan1), the watchdog/probe loop
+# (ensure). The rule guard and the sidecar httpd are NOT radio processes and keep running.
+ensure_alive() { p=$(pid_of_file "$RUN/ensure.pid") && cmdline "$p" | bb grep -q 'repeater.sh ensure'; }
+ensure_gone() { ! ensure_alive; }
+radio_exclusive() {
   [ ! -f "$FLAG" ] || { echo "flag present"; return 1; }
   [ ! -s "$ST/journal" ] || { echo "journal not empty"; return 1; }
   [ ! -f "$ST/recovery" ] && [ ! -f "$ST/commit" ] || { echo "recovery or commit pending"; return 1; }
-  ! our_wpa && ! our_hostapd && ! pid_of_file "$ST/udhcpc.pid" >/dev/null && ! has_if wlan1 || { echo "repeater processes running"; return 1; }
+  our_hostapd && { echo "our hostapd running"; return 1; }
+  our_wpa && { echo "our wpa_supplicant running"; return 1; }
+  pid_of_file "$ST/udhcpc.pid" >/dev/null && { echo "our udhcpc running"; return 1; }
+  has_if wlan1 && { echo "wlan1 present"; return 1; }
+  wait_for "$ENSURE_WAIT" ensure_gone || { echo "watchdog loop running"; return 1; }
+  return 0
+}
+stock_report() { # "stock verified", saying which part is missing
+  netd_hostapd || { echo "no hostapd from netd"; return 1; }
+  tethered || { echo "wlan0 not tethered"; return 1; }
+  http_ok "http://$(lan).1/" || { echo "Jetty not answering on $(lan).1"; return 1; }
+  http_ok "http://$(lan).1:8088/cgi-bin/api" || { echo "sidecar not answering on $(lan).1:8088"; return 1; }
+  echo ok
+}
+handoff_body() {
+  radio_exclusive || return 1
+  if [ "$1" = --rollback ]; then echo ok; return 0; fi
   stock_verified || { echo "stock hotspot not verified"; return 1; }
   echo ok
 }
@@ -1005,7 +1033,8 @@ case "$cmd" in
   block-sync) block_for_mode "$(mode)"; exit 0 ;;
   status) status_body; exit 0 ;;
   scan) with_lock "$DL_LOCK" scan_body || echo busy; exit 0 ;;
-  handoff-check) with_lock "$DL_LOCK" handoff_body; rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
+  handoff-check) with_lock "$DL_LOCK" handoff_body "$1"; rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
+  stock-check) stock_report; exit $? ;;
   request)
     k=$1; shift
     held_against "" && { echo busy_upgrade; exit 0; }
@@ -1030,5 +1059,5 @@ case "$cmd" in
   ensure)
     if [ "$1" = --once ]; then ensure_tick; exit 0; fi
     while ensure_tick; do bb sleep "$PROBE_EVERY"; done; exit 0 ;;
-  *) bb sed -n '2,20p' "$SELF" >&2; exit 2 ;;
+  *) bb sed -n '2,22p' "$SELF" >&2; exit 2 ;;
 esac

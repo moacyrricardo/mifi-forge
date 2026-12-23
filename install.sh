@@ -158,8 +158,19 @@ dev 'P=$(cat /data/local/nui/run/import-loop.pid 2>/dev/null); busybox grep -q s
 # succeeds. An upgrade whose preflight skips keeps its installed (older) patched app: the flag/broadcast
 # contract between repeater.sh and the app is stable across patch versions.
 PATCH=nui-api/mifiservice-patch
+# Before installing a NEW vendor app: the radio is exclusively the vendor's AND "stock verified" (UI answering).
 handoff_ok() { [ "$(dev "sh $R handoff-check" | tail -1)" = ok ]; }
-tethered_ok() { dev "ndc tether interface list" | grep -qw wlan0; }
+# stock_ok_wait <secs>: poll "stock verified" (netd's hostapd, wlan0 tethered, Jetty and the sidecar answering)
+STOCK_WHY=""
+stock_ok_wait() {
+  local t=0
+  while :; do
+    STOCK_WHY=$(dev "sh $R stock-check" | tail -1)
+    [ "$STOCK_WHY" = ok ] && return 0
+    [ "$t" -ge "$1" ] && return 1
+    sleep 5; t=$((t+5))
+  done
+}
 preflight() {
   [ -z "$REP_STATUS" ] || return 1
   [ "$REPEATER" = 1 ] || { REP_STATUS="skipped: --no-repeater"; return 1; }
@@ -176,10 +187,14 @@ preflight() {
 rollback() { # after the checkpoint: back to the last working vendor app, then verify the stock hotspot
   warn "Repeater install failed ($1). Rolling back the vendor app..."
   dev "sh $R stop${HOLD:+ --token $HOLD}" >/dev/null 2>&1 || true
-  # Same rule as before the install: no package change unless the stock handoff is verified (radio lock held).
-  if ! handoff_ok; then
-    REP_PKG="left as is: device not in stock handoff (rollback not attempted; checkpoint in webui-backup/)"
-    warn "The device isn't in a verified stock handoff: not touching the vendor app."; return 0
+  # Rollback precondition (spec 001 S10): the radio is exclusively the vendor's (no flag, empty journal, no
+  # commit/recovery file, none of OUR radio processes: hostapd, wpa_supplicant, udhcpc on wlan1, the watchdog
+  # loop). The UI answering is NOT required: the new vendor app may be exactly what broke Jetty. The rule
+  # guard and the sidecar keep running.
+  local why; why=$(dev "sh $R handoff-check --rollback" | tail -1)
+  if [ "$why" != ok ]; then
+    REP_PKG="left as is: the radio isn't exclusively the vendor's ($why; rollback not attempted; checkpoint in webui-backup/)"
+    warn "The radio isn't exclusively the vendor's ($why): not touching the vendor app."; return 0
   fi
   if [ "$CLASS" = upgrade ] && [ -f "$CKPT_NUI" ]; then
     adb install -r "$CKPT_NUI" >/dev/null 2>&1 && REP_PKG="rolled back to the previous patched version" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
@@ -188,7 +203,13 @@ rollback() { # after the checkpoint: back to the last working vendor app, then v
   fi
   dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
   dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
-  sleep 15; tethered_ok && say "Stock hotspot is tethered again." || warn "The stock hotspot isn't tethered yet; the vendor app restarts it on its own."
+  # After restoring: "stock verified" (tether AND UI), or report the failure.
+  if stock_ok_wait 60; then
+    say "Stock hotspot verified after the rollback (tethered, UI answering)."
+  else
+    REP_PKG="$REP_PKG; stock hotspot NOT verified after the rollback ($STOCK_WHY): reboot the hotspot, see webui-backup/"
+    warn "The stock hotspot isn't verified after the rollback ($STOCK_WHY). Reboot the hotspot; the checkpoint is in webui-backup/."
+  fi
 }
 if [ "$CLASS" != other ]; then
   TMPD=$(mktemp -d); trap 'rm -f "$TMPD"/*.apk "$TMPD"/*.err "$TMPD"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
@@ -214,10 +235,11 @@ if [ "$CLASS" != other ]; then
       # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
       dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
       P1=$(pkg_path); V1=$(pkg_vc)
-      if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && { sleep 10; tethered_ok; }; then
+      # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
+      if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && stock_ok_wait 60; then
         REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
       else
-        rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?})"; REP_STATUS="rolled back"
+        rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"; REP_STATUS="rolled back"
       fi
     fi
   else

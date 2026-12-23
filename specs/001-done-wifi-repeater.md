@@ -225,12 +225,29 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
 2. `repeater.sh stop --token <t>` runs, so the device is on the stock hotspot with the LAN back on
    192.168.100.0/24. The saved `mode`, the saved networks and `nui_nocell` (in *Wi-Fi only*) are
    **kept**.
-   - **Before any package change** (`pm install -r` in the preflight below, or a rollback), `install.sh`
-     verifies the stock handoff under the radio lock: no `repeater.on`, an empty journal, no
-     `recovery` or `commit` file, none of our processes, `hostapd` from `netd` running, `wlan0` tethered, and the
-     UI answering.
-   - If that check fails, the package is left untouched, and the repeater part of the install
-     reports `skipped: device not in stock handoff`.
+   - **Before any package change**, `install.sh` checks under the radio lock that **the radio is
+     exclusively the vendor's** (`repeater.sh handoff-check`): no `repeater.on`, an empty journal,
+     no `recovery` or `commit` file, and none of **our radio processes**, which are exactly: our
+     `hostapd` (`nui-hostapd.conf`), our `wpa_supplicant`, our `udhcpc` on `wlan1` (and no `wlan1`
+     interface), and the watchdog/probe loop (`repeater.sh ensure`, which exits by itself under the
+     hold; the check gives it 10 s). **Not** radio processes, and kept running throughout: the rule
+     guard and its respawn loop (the boundary and `nui_nocell` must stay guarded during the install)
+     and the sidecar `httpd` (the UI needs it).
+   - **Installing a new vendor app** (`pm install -r` in the preflight below) additionally needs
+     **stock verified**: `hostapd` from `netd` running, `wlan0` tethered, and the UI (Jetty and the
+     sidecar) answering. If either check fails, the package is left untouched, and the repeater part
+     of the install reports `skipped: device not in stock handoff`.
+   - **The new vendor app must bring back stock verified** within 60 s (after `am startservice` and
+     `heal.sh`), or `install.sh` rolls back.
+   - **Rolling back** (restoring the checkpoint: the previous patched APK on an upgrade, or `pm
+     uninstall` back to the `/system` copy on a fresh install) needs only that the radio is
+     exclusively the vendor's (`handoff-check --rollback`). **The UI answering is not required**,
+     because the replacement may be exactly what broke Jetty. Then `install.sh` restarts the vendor
+     service, runs `heal.sh`, and waits up to 60 s for **stock verified** (`repeater.sh
+     stock-check`, which names the missing part). If it doesn't verify, the install reports
+     `stock hotspot NOT verified after the rollback (<missing part>)` with the way back (reboot the
+     hotspot; the checkpoint is in `webui-backup/`). If the radio isn't exclusively the vendor's,
+     nothing is touched and the install reports why.
 3. The base install runs as today. It copies over the existing stash (`install.sh:71–81`) and restarts
    `heal.sh` (`install.sh:112–114`).
 4. The preflight below runs. **If it skips** (missing tools, for example), the installed update stays
@@ -1216,7 +1233,9 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
 - **Sidecar bind** is shared code, `bin/sidecar-bind.sh`, used by both `heal.sh` and the LAN move.
 - **`install.sh`** classifies the vendor app before anything else. On an upgrade it takes the hold and stops
   the repeater before the base copy. `repeater.sh handoff-check` (new) verifies the stock handoff under the
-  radio lock before `pm install` and before a rollback. The four Wi-Fi binaries come from the release, else
+  radio lock before `pm install` (radio exclusively the vendor's + stock verified) and, with `--rollback`,
+  before a rollback (radio exclusively the vendor's only); `repeater.sh stock-check` verifies stock after
+  either. The four Wi-Fi binaries come from the release, else
   from a local `wifi-tools/build.sh`. On a fresh install that ends without the patched app, the repeater
   scripts are removed from the device so no guard loop runs for nothing. The release pipeline for those
   binaries (GitHub assets + `SHA256SUMS`) is not part of this branch.
@@ -1239,6 +1258,13 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
     The guard's own `rules.lock` wait is now 1 s (it was 2 s in the code). Also: recovery from our own
     state always runs R2 if R1 fails, even when the failure came before step 4′ (it used to only undo the
     rules while `wlan1` was still up).
+  - **S10:** `handoff-check` names the radio processes it requires stopped (our `hostapd`, `wpa_supplicant`,
+    `udhcpc`/`wlan1`, the `ensure` loop) and leaves the rule guard and sidecar alone; `handoff-check
+    --rollback` drops the "UI answering" requirement so a vendor app that never starts Jetty can still be
+    rolled back; `install.sh` checks the new vendor app with `stock-check` (tether + Jetty + sidecar, not
+    only the tether) and verifies stock after a rollback, reporting a failure with the missing part.
+    `install.sh`'s adb flow itself is not host-tested; the decisions it relies on live in `repeater.sh`
+    and are.
 - **Not done:** step 13's "run `heal.sh` if the vendor service was restarted". No transaction restarts the
   vendor service, so it never applies. Hotspot settings changes while repeating remain a Known Gap.
 

@@ -39,6 +39,7 @@ FLAG=$RUN/repeater.on
 LOCK=$RUN/repeater.lock
 RLOCK=$RUN/rules.lock
 WANT=$RUN/rules.want
+GFC=$RUN/guard.failclosed
 LOG=${REPEATER_LOG:-$RUN/repeater.log}
 SAVED=$WIFI/wpa_supplicant.conf
 CAND=$WIFI/candidate.conf
@@ -82,6 +83,7 @@ B_R1=${B_R1:-155}; B_R1_TEAR=${B_R1_TEAR:-30}
 B_R2A=${B_R2A:-15}; B_R2B=${B_R2B:-30}; B_R2C=${B_R2C:-15}; B_R3=${B_R3:-30}
 RULES_TIMEOUT=${RULES_TIMEOUT:-1}
 GUARD_PERIOD=${GUARD_PERIOD:-2}
+GUARD_FAILS=${GUARD_FAILS:-2}      # consecutive incomplete guard passes before failing closed
 HOLD_WAIT=${HOLD_WAIT:-410}
 HOLD_MAX=${HOLD_MAX:-1800}
 HANDOFF_WAIT=${HANDOFF_WAIT:-60}
@@ -271,26 +273,61 @@ rules_cs_body() {
         else
           last=$(bb awk -v c="$c" '$1==c {print $2}' "$RUN/guard.seen" 2>/dev/null)
           chain_build "$t" "$c"
+          chain_ok "$t" "$c" || { : > "$RUN/.gbad.$$"; log "guard: rebuilding $c did not verify"; continue; }
           log "guard: re-added $c (last seen ${last:-never}, repaired $(bb date +%s))"
           wr "$RUN/guard.last" "chain=$c last_seen=${last:-0} repaired=$(bb date +%s)"
           printf '%s %s\n' "$c" "$(bb date +%s)" >> "$RUN/.seen.$$"
         fi
       done
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" || { "$IP" rule add $sel pref "$pref" 2>/dev/null; log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"; }
+        iprule_ok "$pref" || { "$IP" rule add $sel pref "$pref" 2>/dev/null; log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
+                               iprule_ok "$pref" || : > "$RUN/.gbad.$$"; }
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
         route_ok $spec || { "$IP" route replace $spec table 100 2>/dev/null; log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"; }
       done
-      [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; } ;;
+      [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; }
+      [ -f "$RUN/.gbad.$$" ] && { del "$RUN/.gbad.$$"; return 1; } ;;   # a repair that didn't verify: pass incomplete
   esac
   return 0
 }
 # rules <add|del|check> [group]: take rules.lock (bounded wait), then one critical section under one timeout.
 rules() {
-  ( bb timeout 2 "$BB" flock 8 || { log "rules.lock busy ($1 $2)"; exit 75; }
+  ( bb timeout "${RLW:-2}" "$BB" flock 8 || { log "rules.lock busy ($1 $2)"; exit 75; }
     bb timeout "$RULES_TIMEOUT" $SH_CMD "$SELF" __rules "$@" 8>&- 9>&-
   ) 8>"$RLOCK"
+}
+# guard_pass: one rule-guard pass, and what happens when the repair itself can't complete (S5).
+# A pass is incomplete when rules.lock isn't free within 1 s, the critical section hits its 1 s
+# timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS
+# incomplete passes in a row the guard FAILS CLOSED without iptables or rules.lock (both may be what
+# is stuck): wlan1 goes down while the boundary is wanted (nothing from upstream reaches any listener),
+# and while nui_nocell is wanted an ip rule (pref 89, iif br0 unreachable) stops forwarding from the
+# hotspot (the device's own addresses, the UI, DHCP and DNS stay local). Reported in guard.last and
+# 3605 (guard_state). Both are lifted by the first complete pass.
+guard_pass() {
+  RLW=1 rules check; rc=$?
+  if [ $rc = 0 ]; then
+    del "$RUN/guard.fails"
+    if [ -f "$GFC" ]; then
+      bb grep -q 'br0_unreachable=1' "$GFC" && while "$IP" rule del pref 89 2>/dev/null; do :; done
+      bb grep -q 'wlan1_down=1' "$GFC" && has_if wlan1 && "$IP" link set wlan1 up 2>/dev/null
+      del "$GFC"; log "guard: a complete pass again: fail-closed lifted"
+      wr "$RUN/guard.last" "event=failclosed_lifted at=$(bb date +%s)"
+    fi
+    return 0
+  fi
+  n=$(( $(rd "$RUN/guard.fails" || echo 0) + 1 )); wr "$RUN/guard.fails" "$n"
+  [ "$n" = 1 ] && log "guard: pass incomplete (rc=$rc): retrying every $GUARD_PERIOD s"
+  if [ "$n" -ge "$GUARD_FAILS" ] && [ ! -f "$GFC" ]; then
+    w=0; c=0
+    if bb grep -q '^boundary ' "$WANT" 2>/dev/null && has_if wlan1; then "$IP" link set wlan1 down 2>/dev/null; w=1; fi
+    if bb grep -q '^nocell ' "$WANT" 2>/dev/null; then "$IP" rule add iif br0 unreachable pref 89 2>/dev/null; c=1; fi
+    wr "$GFC" "since=$(bb date +%s) wlan1_down=$w br0_unreachable=$c"
+    log "guard: $n incomplete passes in a row: failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
+    wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+  fi
+  return 1
 }
 group_ok() { # every chain, ip rule and route of a group present (iptables -C), as in the guard
   bb awk -v g="$1" '$1==g && $2=="chain" {print $3, $4}' "$WANT" > "$RUN/.gok.$$"
@@ -463,6 +500,7 @@ restore_dns() { [ -f "$ST/dns.saved" ] && { s=$(rd "$ST/dns.saved"); [ -n "$s" ]
 # run_step <n>: journal it, then run it under min(step deadline, remaining forward budget)
 run_step() {
   [ -f "$MIFICONFIG" ] || { echo reset > "$ST/fail"; return 1; }
+  [ -f "$GFC" ] && { echo guard_failclosed > "$ST/fail"; return 1; }   # the guard can't keep the rules: no radio changes
   eval "d=\${DL_$1:-5}"
   left=$(( FWD_END - $(now) )); [ "$left" -lt "$d" ] && d=$left
   [ "$d" -gt 0 ] || { echo forward_deadline > "$ST/fail"; return 1; }
@@ -537,7 +575,7 @@ recover() {
     fi
     log "R1 (restore the previous session) failed"
   fi
-  if jhas "step 4" || jhas "step 4p"; then
+  if jhas "step 4" || jhas "step 4p" || [ "$TXN_FROM" = own ]; then   # from our own state the radio is ours
     todo=$(r2)
   else
     # The radio was never touched (failed at steps 2-3): only the rules come back; the stock hotspot
@@ -574,6 +612,10 @@ commit() {
 txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
   T0=$(now)
   [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_first
+  if [ -f "$GFC" ]; then   # the rule guard has failed closed: no switch until it completes a pass (S5)
+    log "start: refused, the rule guard has failed closed"; result guard_failclosed step=1; txn_cleanup
+    block_for_mode "$(mode)"; return 1
+  fi
   if stock_handoff; then TXN_FROM=stock; FWD=$B_FWD_STOCK
   elif own_state; then TXN_FROM=own; FWD=$B_FWD_OWN
   else
@@ -776,6 +818,7 @@ bg_body() { # background continuation; the radio lock is the inherited fd 9
 # ---------------------------------------------------------------- ensure (watchdog)
 probe_ok() { set -- $(rd "$ST/lease"); [ -n "$4" ] && bb ping -c 1 -W 2 -I wlan1 "$4" >/dev/null 2>&1; }
 ladder() { # one recovery ladder; 0 = uplink back
+  [ -f "$GFC" ] && { log "watchdog: the rule guard has failed closed: not bringing the uplink back"; return 1; }
   log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
   "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
   p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
@@ -915,6 +958,7 @@ status_body() {
   if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
   if [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
   elif resume_blocked; then echo "resume_blocked=recovery_failed"; else echo "resume_blocked="; fi
+  if [ -f "$GFC" ]; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
   echo "guard_last=$(rd "$RUN/guard.last")"
   echo "watchdog_last=$(rd "$RUN/watchdog.last")"
   echo "clients=$(bb awk '$6=="br0" && $3=="0x2"' "$ARP" 2>/dev/null | bb wc -l)"
@@ -956,8 +1000,8 @@ case "$cmd" in
   __bg) bg_body "$@"; exit $? ;;
   dhcp-event) dhcp_event "$@"; exit 0 ;;
   guard)
-    if [ "$1" = --once ]; then rules check; exit $?; fi
-    while :; do rules check; bb sleep "$GUARD_PERIOD"; done ;;
+    if [ "$1" = --once ]; then guard_pass; exit $?; fi
+    while :; do guard_pass; bb sleep "$GUARD_PERIOD"; done ;;
   block-sync) block_for_mode "$(mode)"; exit 0 ;;
   status) status_body; exit 0 ;;
   scan) with_lock "$DL_LOCK" scan_body || echo busy; exit 0 ;;

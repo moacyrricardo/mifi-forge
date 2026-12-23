@@ -135,6 +135,7 @@ X
   cat > "$S/iptables" <<'X'
 #!/bin/sh
 echo "iptables $*" >> "$W/calls.log"
+[ -f "$W/ipt_hang" ] && sleep 3     # a stuck iptables: the guard's critical section hits its timeout
 t=filter; [ "$1" = -t ] && { t=$2; shift 2; }
 op=$1; c=$2; shift 2; d="$W/ipt/$t"; f="$d/$c"
 case "$op" in
@@ -160,6 +161,7 @@ case "$1 $2" in
   "addr show") [ -f "$W/addr/$4" ] && echo "    inet $(cat "$W/addr/$4") scope global $4"; exit 0 ;;
   "addr flush") rm -f "$W/addr/$4"; exit 0 ;;
   "addr add") echo "$3" > "$W/addr/$5"; exit 0 ;;
+  "link set") [ -d "$W/net/$3" ] || exit 1; if [ "$4" = down ]; then touch "$W/net/$3/down"; else rm -f "$W/net/$3/down"; fi; exit 0 ;;
 esac
 case "$1" in
   route)

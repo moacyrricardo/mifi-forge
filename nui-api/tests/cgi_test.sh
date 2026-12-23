@@ -38,13 +38,14 @@ check_not() { if printf '%s' "$2" | grep -q -- "$3"; then F=$((F+1)); echo "  FA
 r=$(call '{"funcNo":3605,"token":"tok123"}')
 check "origin defaults to 192.168.100.1" "$r" "Access-Control-Allow-Origin: http://192.168.100.1"
 echo 192.168.104 > "$W/nui/run/repeater/lan"
-printf 'mode=wifi_backup\nnetwork=486f6d654e6574\nactive=wifi\nup_signal=-62\nlan_address=192.168.104.1\nresult=code=ok at=1\nrecovery=failed\nresume_blocked=recovery_failed\nhold=0\nclients=1\n' > "$W/status"
+printf 'mode=wifi_backup\nnetwork=486f6d654e6574\nactive=wifi\nup_signal=-62\nlan_address=192.168.104.1\nresult=code=ok at=1\nrecovery=failed\nresume_blocked=recovery_failed\nhold=0\nguard_state=failclosed\nclients=1\n' > "$W/status"
 r=$(call '{"funcNo":3605,"token":"tok123"}')
 check "origin follows run/repeater/lan" "$r" "Access-Control-Allow-Origin: http://192.168.104.1"
 check "3605 decodes the hex SSID" "$r" '"network":"HomeNet"'
 check "3605 reports lan_address and result" "$r" '"lan_address":"192.168.104.1","result":"code=ok at=1"'
 check "3605 repeater_installed from the device" "$r" '"repeater_installed":true'
 check "3605 reports recovery and resume_blocked (S3)" "$r" '"recovery":"failed","resume_blocked":"recovery_failed"'
+check "3605 reports guard_state (S5)" "$r" '"guard_state":"failclosed"'
 printf '#!/bin/sh\necho package:/system/priv-app/MifiService.apk\n' > "$W/pm"
 r=$(call '{"funcNo":3605,"token":"tok123"}')
 check "3605 without our update: repeater_installed false" "$r" '"repeater_installed":false'

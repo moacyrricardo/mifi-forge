@@ -535,6 +535,61 @@ t_r2c_removes_flag_first_even_if_rmmod_hangs() {
   ok stock_up                                      # the broadcast still followed, in the same slice
 }
 
+t_guard_repair_timeout_fails_closed() {
+  # S5: the repair itself times out, pass after pass: retry, then fail closed (wlan1 down), report, lift
+  connect_home
+  grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"
+  grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"
+  touch "$W/ipt_hang"
+  RULES_TIMEOUT=1; export RULES_TIMEOUT
+  no rep guard --once                              # incomplete pass 1: retried, not yet closed
+  eq "$(cat "$NUI/run/guard.fails")" 1 "consecutive incomplete passes"
+  ok [ ! -f "$W/net/wlan1/down" ]
+  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state after one"
+  no rep guard --once                              # incomplete pass 2: fail closed
+  ok [ -f "$W/net/wlan1/down" ]
+  ok [ -f "$NUI/run/guard.failclosed" ]
+  has "$NUI/run/guard.last" "event=failclosed"
+  has "$NUI/run/repeater.log" "failing closed (wlan1 down=1"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" failclosed "3605 guard_state"
+  hasnt "$W/iprules" "^89:"                        # 4G backup: no nui_nocell wanted, so no forwarding block
+  no rep guard --once                              # still stuck: stays closed, keeps retrying
+  ok [ -f "$W/net/wlan1/down" ]
+  # while closed, no radio change and no ladder may bring wlan1 back
+  eq "$(printf 'correct-horse\n' | rep request join 0 - HomeNet)" switching "join while closed"; wait_idle
+  has "$NUI/run/repeater/result" "code=guard_failclosed step=1"
+  ok [ -f "$W/net/wlan1/down" ]                    # nothing touched: the session waits, still closed
+  ok [ -f "$NUI/run/repeater.on" ]
+  rm "$W/ipt_hang"
+  unset RULES_TIMEOUT
+  rep guard --once                                 # first complete pass: repaired and lifted
+  ok chain_hooked filter nui_rep_in INPUT
+  ok chain_hooked mangle nui_rep_in_m PREROUTING
+  ok [ ! -f "$NUI/run/guard.failclosed" ]
+  ok [ ! -f "$NUI/run/guard.fails" ]
+  has "$NUI/run/guard.last" "event=failclosed_lifted"
+  ok [ ! -f "$W/net/wlan1/down" ]                  # wlan1 is back up (wpa_supplicant reconnects by itself)
+  eq "$(rep status | sed -n 's/^guard_state=//p')" ok "3605 guard_state after the lift"
+}
+
+t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only() {
+  # Wi-Fi only, stock hotspot (no session): nui_nocell can't be repaired -> forwarding from br0 stops
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  rep stop >/dev/null; ok stock_up
+  ok chain_hooked filter nui_nocell FORWARD
+  grep -v 'nui_nocell$' "$W/ipt/filter/FORWARD" > "$W/x"; mv "$W/x" "$W/ipt/filter/FORWARD"
+  touch "$W/ipt_hang"
+  RULES_TIMEOUT=1 GUARD_FAILS=1; export RULES_TIMEOUT GUARD_FAILS
+  no rep guard --once
+  has "$W/iprules" "^89:.*iif br0 unreachable"
+  has "$NUI/run/guard.failclosed" "br0_unreachable=1"
+  rm "$W/ipt_hang"; unset RULES_TIMEOUT GUARD_FAILS
+  rep guard --once
+  ok chain_hooked filter nui_nocell FORWARD
+  hasnt "$W/iprules" "^89:"
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -546,7 +601,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
-         t_pending_after_interrupted_transition_does_not_resume t_r2c_removes_flag_first_even_if_rmmod_hangs; do
+         t_pending_after_interrupted_transition_does_not_resume t_r2c_removes_flag_first_even_if_rmmod_hangs \
+         t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

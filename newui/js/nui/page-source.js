@@ -63,6 +63,7 @@
       var res = parseResult(st.result), mode = st.mode || '4g', active = st.active;
       var a = '';
       if (st.hold) a += '<div class="alert warn">' + U.icon('clock') + '<div class="grow"><b>' + esc(t('An update is being installed')) + '</b>' + esc(t('Changes are paused until it finishes.')) + '</div></div>';
+      if (st.guard_state === 'failclosed') a += '<div class="alert bad" id="guardClosed">' + U.icon('alert') + '<div class="grow"><b>' + esc(t('Uplink paused for safety')) + '</b>' + esc(t('The firewall guard couldn\'t repair its rules, so it cut traffic until it can. It resumes by itself once they\'re back.')) + '</div></div>';
       if (st.recovery === 'pending') a += '<div class="alert warn">' + U.icon('restart') + '<div class="grow"><b>' + esc(t('Restoring the hotspot…')) + '</b>' + esc(t('The last switch failed and the hotspot is coming back on its own.')) + '</div></div>';
       if (st.recovery === 'failed') {
         /* After recovery=failed the repeater doesn't resume on its own until a user action or a reboot (spec 001 S3). */

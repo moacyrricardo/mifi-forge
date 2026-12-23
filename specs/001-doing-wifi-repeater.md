@@ -1,3 +1,5 @@
+Status: doing · Branch: moacyrricardo/spec-001-wifi-repeater-impl
+
 # 001 — Wi-Fi repeater (Wi-Fi uplink) mode
 
 > **Design reference:** [`001-assets/wifi-repeater-mockup.html`](001-assets/wifi-repeater-mockup.html):

@@ -106,7 +106,7 @@ fetch "$IW_URL" "$IW_SHA" "iw-$IW_VER.tar.xz"
 IWD="$CACHE/iw-$IW_VER"; [ -d "$IWD" ] || tar -C "$CACHE" -xJf "$CACHE/iw-$IW_VER.tar.xz"
 make -C "$IWD" clean >/dev/null 2>&1 || true
 make -C "$IWD" CC="$CC" NO_PKG_CONFIG=1 NLLIBNAME=libnl-tiny \
-  CFLAGS="-Os -DCONFIG_LIBNL20 -I$NLT/include" LDFLAGS="-static -L$NLT" LIBS="-lnl-tiny" iw
+  CFLAGS="-Os -DCONFIG_LIBNL20 -D_GNU_SOURCE -I$NLT/include" LDFLAGS="-static -L$NLT" LIBS="-lnl-tiny" iw
 cp "$IWD/iw" "$OUT/iw"
 
 # --- wpa_supplicant, wpa_cli, wpa_passphrase ---
@@ -116,7 +116,7 @@ cp wpa_supplicant.config "$WD/wpa_supplicant/.config"
 make -C "$WD/wpa_supplicant" clean >/dev/null 2>&1 || true
 # CFLAGS/LDFLAGS through the ENVIRONMENT, not the make command line: on the command line they
 # override the Makefile's own "CFLAGS += -I..." include paths and the build breaks.
-CFLAGS="-Os -I$NLT/include" LDFLAGS="-static -L$NLT" \
+CFLAGS="-Os -D_GNU_SOURCE -I$NLT/include" LDFLAGS="-static -L$NLT" \
   make -C "$WD/wpa_supplicant" CC="$CC" AR="$AR" RANLIB="$RANLIB" wpa_supplicant wpa_cli wpa_passphrase
 for b in wpa_supplicant wpa_cli wpa_passphrase; do cp "$WD/wpa_supplicant/$b" "$OUT/$b"; done
 

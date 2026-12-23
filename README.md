@@ -141,6 +141,10 @@ Everything was tested on one MF800-V2.4 with a Vivo SIM (Brazil), on 2026-11-30 
 - **UI without a device:** `python3 newui/tools/devserver.py`, then open `http://127.0.0.1:8080/?mock`.
   Mock scenarios (no SIM, stale, rejected saves, no add-on…) are listed in [`newui/README.md`](newui/README.md).
 - **Tests:** `node newui/tools/smoke.mjs` (headless Chromium, mock data; on Debian/Ubuntu prefix `CHROME=chromium-browser`).
+- **Sidecar and Wi-Fi repeater tests:** `sh nui-api/tests/run.sh` (busybox + util-linux `flock` + python3;
+  `repeater.sh` runs against a stubbed device, nothing touches the hotspot).
+- **Wi-Fi repeater builds:** `nui-api/wifi-tools/build.sh` (pinned Zig/iw/wpa_supplicant; `--check` verifies
+  offline) and `nui-api/mifiservice-patch/build.sh` (patches the stock vendor app at install time; needs a JDK 17+).
 - **Binaries:** `nui-api/sms-helper/build.sh` and `nui-api/sms-receiver/build.sh`.
 - **Deploy a change:** `./install.sh` again. It stamps cache-busting versions, copies, and restarts.
 - **Device quirks** that cost real debugging time (32-bit shell arithmetic, missing busybox applets,

@@ -1,15 +1,25 @@
 #!/system/bin/sh
-# nui-api — root CGI sidecar for newui backend features (auth 3000, access control 3001-3005, SMS 3401-3405, battery 3501).
-# Run by busybox httpd on 192.168.100.1:8088. LAN-only. Reversible: lives entirely in /data/local/nui.
+# nui-api — root CGI sidecar for newui backend features (auth 3000, access control 3001-3005, SMS 3401-3405,
+# battery 3501, Wi-Fi repeater 3601-3605).
+# Run by busybox httpd on <lan>.1:8088 (normally 192.168.100.1; the repeater may move the LAN, see
+# bin/sidecar-bind.sh). LAN-only. Reversible: lives entirely in /data/local/nui.
 # Wire contract matches newui: POST JSON body {funcNo, token, ...} -> {flag,error_info,results:[...]}.
 BB=/system/bin/busybox
 SQL=/system/xbin/sqlite3
 umask 077   # tokens and locks we create are root-only
 DB=/data/data/com.android.providers.telephony/databases/mmssms.db
-RUN=/data/local/nui/run
+NUIROOT=/data/local/nui; SHB=/system/bin/sh; PM=/system/bin/pm; DUMPSYS=/system/bin/dumpsys
+# Host tests only (nui-api/tests/cgi_test.sh) re-root the repeater paths. busybox httpd passes request
+# headers only as HTTP_* variables, so a client can't set this; on the device it is never set.
+if [ -n "$NUI_TEST_ROOT" ]; then BB=$NUI_TEST_BB; NUIROOT=$NUI_TEST_ROOT; SHB=$NUI_TEST_SH; PM=$NUI_TEST_PM; DUMPSYS=$NUI_TEST_DUMPSYS; fi
+RUN=$NUIROOT/run
 TOKENS="$RUN/tokens"
 TTL=43200
 NOW=$("$BB" date +%s)
+# The LAN in effect (spec 001 "LAN move"): one source of truth for the allowed origin and 3605's lan_address.
+LAN=$("$BB" cat "$RUN/repeater/lan" 2>/dev/null)
+case "$LAN" in 192.168.1[0-9][0-9]) ;; *) LAN=192.168.100 ;; esac
+ORIGIN="http://$LAN.1"
 # Tokens expire on uptime and are bound to this boot, not the wall clock: the clock jumps by months when
 # a SIM first syncs network time, which used to expire every token at once. A reboot ends them all.
 UP=$("$BB" awk '{print int($1)}' /proc/uptime)
@@ -43,11 +53,11 @@ nget() { "$BB" printf '%s' "$BODY" | "$BB" grep -oE "\"$1\"[ \t]*:[ \t]*[0-9]+" 
 
 # --- response helpers ---
 emit() { # emit <json-results-or-empty> ; wraps success envelope
-  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: http://192.168.100.1\r\nCache-Control: no-store\r\n\r\n'
+  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: %s\r\nCache-Control: no-store\r\n\r\n' "$ORIGIN"
   "$BB" printf '{"flag":"1","error_info":"none","results":[%s]}' "$1"
 }
 fail() { # fail <error_info> [extra_fields]
-  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: http://192.168.100.1\r\nCache-Control: no-store\r\n\r\n'
+  "$BB" printf 'Status: 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: %s\r\nCache-Control: no-store\r\n\r\n' "$ORIGIN"
   "$BB" printf '{"flag":"0","error_info":"%s"%s,"results":[]}' "$1" "$2"
 }
 
@@ -247,6 +257,83 @@ case "$FN" in
         END{ printf "\"avg10_ma\":%s,\"avg30_ma\":%s,\"samples\":%d", (n10?sprintf("%.1f",s10/n10/1000):"null"), (n30?sprintf("%.1f",s30/n30/1000):"null"), n }' "$L")
     fi
     emit "{$LIVE,\"status\":\"$ST\",\"health\":\"$HE\",\"charge_type\":\"$CT\",\"profile\":\"$PROF\",$AVG,\"history\":$HIST}"
+    ;;
+  # ---------- 3601-3605: Wi-Fi repeater (engine: bin/repeater.sh; spec 001 §4) ----------
+  # SSIDs and passwords never reach a shell unquoted, an eval or a log: the SSID is one quoted argv word,
+  # the password goes to repeater.sh on stdin (so not even ps shows it), and both are validated here first.
+  3601|3602|3603|3604|3605)
+    REP="$SHB $NUIROOT/bin/repeater.sh"
+    # repeater_installed is derived from the device on every call (never from the last install run):
+    # our versionCode on an installed /data/app update of the vendor app, plus repeater.sh present.
+    # (An update of a /system app must carry the system copy's signer, the AOSP platform key, so an
+    #  update at our versionCode is ours.)
+    installed() {
+      [ -f "$NUIROOT/bin/repeater.sh" ] || return 1
+      "$PM" path com.mifiservice.hello 2>/dev/null | "$BB" grep -q '^package:/data/app/' || return 1
+      V=$("$DUMPSYS" package com.mifiservice.hello 2>/dev/null | "$BB" sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | "$BB" head -1)
+      [ "${V:-0}" -ge 1000 ] 2>/dev/null
+    }
+    # JSON string decode (the escapes the UI's JSON.stringify produces for printable text); \u escapes are refused.
+    jdec() { "$BB" printf '%s' "$1" | "$BB" grep -q '\\u' && return 1; "$BB" printf '%s' "$1" | "$BB" sed 's/\\"/"/g; s/\\\//\//g; s/\\\\/\\/g'; }
+    hex2json() { "$BB" awk -v h="$1" 'BEGIN{ for(i=0;i<256;i++) v[sprintf("%02x",i)]=i
+      for(i=1;i<length(h);i+=2){ c=v[substr(h,i,2)]; if(c==34) o=o "\\\""; else if(c==92) o=o "\\\\"; else if(c<32) o=o sprintf("\\u%04x",c); else o=o sprintf("%c",c) }
+      printf "\"%s\"", o }'; }
+    answer() { # map repeater.sh's one-word reply to the wire
+      case "$1" in
+        switching) emit '{"state":"switching"}' ;;
+        done) emit '{"state":"done"}' ;;
+        busy) fail "A switch is in progress. Try again in a moment." ',"busy":true' ;;
+        busy_upgrade) fail "An update is being installed" ',"busy_upgrade":true' ;;
+        error:*) fail "${1#error:}" ;;
+        *) fail "repeater not responding" ;;
+      esac
+    }
+    if [ "$FN" != 3605 ] && ! installed; then fail "Repeater not installed" ',"unavailable":true'; exit 0; fi
+    case "$FN" in
+      3601)
+        OUT=$($REP scan 2>/dev/null)
+        case "$OUT" in
+          unavailable) emit '{"available":false,"networks":[]}'; exit 0 ;;
+          busy) answer busy; exit 0 ;;
+        esac
+        NETS=$("$BB" printf '%s\n' "$OUT" | while IFS="$("$BB" printf '\t')" read -r H S F SEC; do
+          [ -n "$H" ] || continue
+          OK=true; WHY=""
+          [ "$F" -gt 2500 ] 2>/dev/null && { OK=false; WHY="5 GHz"; }
+          [ "$SEC" = wpa3 ] && { OK=false; WHY="WPA3 only"; }
+          [ "$SEC" = enterprise ] && { OK=false; WHY="Enterprise (802.1X)"; }
+          CH=$(( (F - 2407) / 5 )); [ "$F" = 2484 ] && CH=14; [ "$F" -gt 2500 ] 2>/dev/null && CH=$(( (F - 5000) / 5 ))
+          "$BB" printf '{"ssid":%s,"signal":%d,"channel":%d,"security":"%s","supported":%s,"reason":"%s"},' "$(hex2json "$H")" "$S" "$CH" "$SEC" "$OK" "$WHY"
+        done)
+        emit "{\"available\":true,\"networks\":[${NETS%,}]}" ;;
+      3602)
+        SSID=$(jdec "$(jget ssid)") || { fail "bad ssid"; exit 0; }
+        PW=$(jdec "$(jget password)") || { fail "bad password"; exit 0; }
+        HID=$(nget hidden); [ "$HID" = 1 ] || HID=0
+        MODE=$(jget mode); [ -n "$MODE" ] || MODE=-
+        case "$MODE" in -|wifi|wifi_backup) ;; *) fail "bad mode"; exit 0 ;; esac
+        N=$("$BB" printf '%s' "$SSID" | "$BB" wc -c); [ "$N" -ge 1 ] && [ "$N" -le 32 ] || { fail "bad ssid"; exit 0; }
+        if [ -n "$PW" ]; then
+          N=$("$BB" printf '%s' "$PW" | "$BB" wc -c); [ "$N" -ge 8 ] && [ "$N" -le 63 ] || { fail "Password must be 8 to 63 characters"; exit 0; }
+          "$BB" printf '%s' "$PW" | "$BB" grep -q '[^ -~]' && { fail "Password must be plain ASCII"; exit 0; }
+        fi
+        answer "$("$BB" printf '%s\n' "$PW" | $REP request join "$HID" "$MODE" "$SSID" 2>/dev/null)" ;;
+      3603)
+        SSID=$(jdec "$(jget ssid)") || { fail "bad ssid"; exit 0; }
+        [ -n "$SSID" ] || { fail "bad ssid"; exit 0; }
+        answer "$($REP request forget "$SSID" </dev/null 2>/dev/null)" ;;
+      3604)
+        M=$(jget mode); case "$M" in 4g|wifi|wifi_backup) ;; *) fail "bad mode"; exit 0 ;; esac
+        answer "$($REP request mode "$M" </dev/null 2>/dev/null)" ;;
+      3605)
+        installed || { emit '{"repeater_installed":false}'; exit 0; }
+        ST=$($REP status 2>/dev/null)
+        sv() { "$BB" printf '%s\n' "$ST" | "$BB" sed -n "s/^$1=//p" | "$BB" head -1; }
+        js() { "$BB" printf '"%s"' "$(sv "$1" | "$BB" tr -cd 'A-Za-z0-9 _.,:=/-')"; }   # values are machine-made; strip anything else
+        num() { V=$(sv "$1"); case "$V" in ''|*[!0-9-]*) "$BB" printf null ;; *) "$BB" printf '%s' "$V" ;; esac; }
+        NET=$(sv network); UPS=$(sv up_ssid)
+        emit "{\"repeater_installed\":true,\"mode\":$(js mode),\"mode_pending\":$(js mode_pending),\"active\":$(js active),\"network\":$([ -n "$NET" ] && hex2json "$NET" || echo null),\"up_ssid\":$([ -n "$UPS" ] && hex2json "$UPS" || echo null),\"up_signal\":$(num up_signal),\"up_ip\":$(js up_ip),\"up_gateway\":$(js up_gateway),\"up_channel\":$(num up_channel),\"hotspot_channel\":$(num hotspot_channel),\"lan_address\":$(js lan_address),\"result\":$(js result),\"recovery\":$(js recovery),\"hold\":$([ "$(sv hold)" = 1 ] && echo true || echo false),\"guard_last\":$(js guard_last),\"watchdog_last\":$(js watchdog_last),\"clients\":$(num clients),\"backoff_next\":$(num backoff_next)}" ;;
+    esac
     ;;
   *)
     fail "not supported"

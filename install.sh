@@ -6,17 +6,20 @@
 #   ./install.sh --no-sms     skip the SMS pieces (send helper, receiver app, /data/local.prop)
 #   ./install.sh --reboot     reboot at the end (needed once for SMS receiving to start)
 #   ./install.sh --force      skip the device-model check (other firmware: you're on your own)
+#   ./install.sh --no-repeater  skip the Wi-Fi repeater (an already installed one is kept, never removed)
 #
-# Needs: adb and curl on the host, the hotspot on USB. Undo everything with ./uninstall.sh.
+# Needs: adb and curl on the host, the hotspot on USB. The Wi-Fi repeater (spec 001) also needs a JDK 17+
+# (java, jarsigner, keytool), openssl and python3; without them it is skipped and the rest installs.
+# Undo everything with ./uninstall.sh.
 set -euo pipefail
 cd "$(dirname "$0")"
 
 REPO=moacyrricardo/mifi-forge
-SMS=1; REBOOT=0; FORCE=0
+SMS=1; REBOOT=0; FORCE=0; REPEATER=1
 for a in "$@"; do
   case "$a" in
-    --no-sms) SMS=0 ;; --reboot) REBOOT=1 ;; --force) FORCE=1 ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    --no-sms) SMS=0 ;; --reboot) REBOOT=1 ;; --force) FORCE=1 ;; --no-repeater) REPEATER=0 ;;
+    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) echo "unknown option: $a (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -45,6 +48,38 @@ if [ "$FORCE" = 0 ]; then
   [ "$PLAT" = msm8916 ] || die "Expected platform msm8916, got '$PLAT'. Use --force at your own risk."
   case "$REL" in 4.4*) ;; *) die "Expected Android 4.4, got '$REL'. Use --force at your own risk." ;; esac
   dev "[ -d $J ] && [ -f /system/bin/initmifiservice.sh ]" || die "This isn't the com.mifiservice.hello firmware this targets. Use --force at your own risk."
+fi
+
+# --- 2b. Wi-Fi repeater: classify the device BEFORE changing anything on it (spec 001 §2) ---
+#   fresh:   the installed com.mifiservice.hello is the /system copy at versionCode 1
+#   upgrade: it is our update (a /data/app update at our versionCode >= 1000; an update of a /system app
+#            must carry the system copy's signer, the AOSP platform test key, so that also proves the signer)
+#   other:   anything else -> the repeater is skipped with a warning
+NUI_VC_MIN=1000
+pkg_path() { dev pm path com.mifiservice.hello | sed -n 's/^package://p' | head -1; }
+pkg_vc() { dev dumpsys package com.mifiservice.hello | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
+R=/data/local/nui/bin/repeater.sh
+REP_STATUS=""; REP_PKG=""; REP_SESSION=""; HOLD=""
+CLASS=other; P0=$(pkg_path); V0=$(pkg_vc)
+case "$P0" in
+  /system/*) [ "$V0" = 1 ] && CLASS=fresh ;;
+  /data/app/*) [ "${V0:-0}" -ge "$NUI_VC_MIN" ] 2>/dev/null && CLASS=upgrade ;;
+esac
+[ "$CLASS" = upgrade ] && ! dev "[ -f $R ] && echo y" | grep -q y && CLASS=other   # our app update without our scripts
+say "Wi-Fi repeater: device is '$CLASS' (vendor app at ${P0:-?}, versionCode ${V0:-?})"
+[ "$CLASS" = other ] && { warn "Unexpected vendor app (${P0:-?}, versionCode ${V0:-?}): skipping the Wi-Fi repeater."; REP_STATUS="skipped: unexpected vendor app"; }
+[ "$REPEATER" = 0 ] && [ "$CLASS" != upgrade ] && REP_STATUS="skipped: --no-repeater"
+
+# On an upgrade: hold the repeater (no transaction in flight; heal.sh's restart below won't resume it
+# halfway), then stop it so the device is on the stock hotspot with the LAN back on 192.168.100.0/24.
+# The saved mode, networks and nui_nocell stay.
+if [ "$CLASS" = upgrade ]; then
+  say "Holding the Wi-Fi repeater for the upgrade (waits for a running switch, up to 410 s)..."
+  HOLD=$(dev "sh $R hold" | tail -1)
+  case "$HOLD" in
+    ""|busy) warn "The repeater stayed busy: leaving it untouched."; REP_STATUS="skipped: busy"; HOLD="" ;;
+    *) dev "sh $R stop --token $HOLD" >/dev/null || true ;;
+  esac
 fi
 
 # --- 3. binaries for SMS: local build, else the GitHub release, else build here ---
@@ -117,6 +152,104 @@ dev "busybox netstat -ltn | busybox grep -q 192.168.100.1:8088" && say "Sidecar 
 dev 'P=$(cat /data/local/nui/run/import-loop.pid 2>/dev/null); busybox grep -q sms-import /proc/$P/cmdline 2>/dev/null' \
   && say "Background loop running (SMS import, battery log, access control)" || warn "Background loop not running; re-run ./install.sh"
 [ "$(dev 'busybox find /data/local/nui -perm -o+w | busybox wc -l')" = 0 ] || warn "Some files under /data/local/nui are world-writable; re-run ./install.sh"
+
+# --- 8. Wi-Fi repeater: preflight, recovery checkpoint, patched vendor app (spec 001 §2) ---
+# Every preflight check must pass, or the repeater is skipped naming what's missing; the install still
+# succeeds. An upgrade whose preflight skips keeps its installed (older) patched app: the flag/broadcast
+# contract between repeater.sh and the app is stable across patch versions.
+PATCH=nui-api/mifiservice-patch
+handoff_ok() { [ "$(dev "sh $R handoff-check" | tail -1)" = ok ]; }
+tethered_ok() { dev "ndc tether interface list" | grep -qw wlan0; }
+preflight() {
+  [ -z "$REP_STATUS" ] || return 1
+  [ "$REPEATER" = 1 ] || { REP_STATUS="skipped: --no-repeater"; return 1; }
+  "$PATCH/build.sh" --tools >/dev/null 2>"$TMPD/tools.err" || { REP_STATUS="skipped: $(tail -1 "$TMPD/tools.err" | sed 's/^mifiservice-patch: //')"; return 1; }
+  for b in iw wpa_supplicant wpa_cli wpa_passphrase; do
+    eval "BIN_$b=\$(fetch $b nui-api/wifi-tools/build/$b nui-api/wifi-tools/build.sh)" || { REP_STATUS="skipped: no $b binary (release download and local build both failed)"; return 1; }
+  done
+  adb pull /system/priv-app/MifiService.apk "$TMPD/stock.apk" >/dev/null 2>&1 || { REP_STATUS="skipped: couldn't pull the stock vendor app"; return 1; }
+  "$PATCH/build.sh" --verify-stock "$TMPD/stock.apk" >/dev/null 2>"$TMPD/stock.err" || { REP_STATUS="skipped: $(tail -1 "$TMPD/stock.err" | sed 's/^mifiservice-patch: //')"; return 1; }
+  "$PATCH/build.sh" --apk "$TMPD/stock.apk" --out "$TMPD/MifiService-nui.apk" >"$TMPD/build.log" 2>&1 \
+    || { REP_STATUS="skipped: patch didn't apply ($(tail -1 "$TMPD/build.log"))"; return 1; }
+  return 0
+}
+rollback() { # after the checkpoint: back to the last working vendor app, then verify the stock hotspot
+  warn "Repeater install failed ($1). Rolling back the vendor app..."
+  dev "sh $R stop${HOLD:+ --token $HOLD}" >/dev/null 2>&1 || true
+  if [ "$CLASS" = upgrade ] && [ -f "$CKPT_NUI" ]; then
+    adb install -r "$CKPT_NUI" >/dev/null 2>&1 && REP_PKG="rolled back to the previous patched version" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
+  else
+    dev "pm uninstall com.mifiservice.hello" >/dev/null 2>&1 && REP_PKG="rolled back to the stock vendor app" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
+  fi
+  dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
+  dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
+  sleep 15; tethered_ok && say "Stock hotspot is tethered again." || warn "The stock hotspot isn't tethered yet; the vendor app restarts it on its own."
+}
+if [ "$CLASS" != other ]; then
+  TMPD=$(mktemp -d); trap 'rm -f "$TMPD"/*.apk "$TMPD"/*.err "$TMPD"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
+  if preflight; then
+    # Recovery checkpoint on the PC: the stock APK (and, on an upgrade, the installed patched one).
+    mkdir -p webui-backup/mifiservice-apk-stock webui-backup/mifiservice-apk-nui
+    cp "$TMPD/stock.apk" webui-backup/mifiservice-apk-stock/MifiService.apk
+    (cd webui-backup/mifiservice-apk-stock && sha256sum MifiService.apk > SHA256SUMS)
+    CKPT_NUI=""
+    if [ "$CLASS" = upgrade ]; then
+      CKPT_NUI=webui-backup/mifiservice-apk-nui/MifiService-nui-v$V0.apk
+      adb pull "$P0" "$CKPT_NUI" >/dev/null 2>&1 || CKPT_NUI=""
+    fi
+    say "Recovery checkpoint saved in webui-backup/ (stock APK${CKPT_NUI:+ and the installed patched APK})."
+    for b in iw wpa_supplicant wpa_cli wpa_passphrase; do eval "adb push \"\$BIN_$b\" /data/local/nui/bin/$b" >/dev/null; done
+    dev "chmod 755 /data/local/nui/bin/iw /data/local/nui/bin/wpa_supplicant /data/local/nui/bin/wpa_cli /data/local/nui/bin/wpa_passphrase"
+    if ! handoff_ok; then
+      REP_STATUS="skipped: device not in stock handoff"; warn "The device isn't in a verified stock handoff: leaving the vendor app untouched."
+    elif ! adb install -r "$TMPD/MifiService-nui.apk" >/dev/null 2>&1; then
+      rollback "pm install failed"; REP_STATUS="rolled back"
+    else
+      dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
+      # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
+      dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
+      P1=$(pkg_path); V1=$(pkg_vc)
+      if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && { sleep 10; tethered_ok; }; then
+        REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+      else
+        rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?})"; REP_STATUS="rolled back"
+      fi
+    fi
+  else
+    warn "Wi-Fi repeater ${REP_STATUS}."
+    [ "$CLASS" = upgrade ] && REP_PKG="kept the installed patched app (versionCode $V0)"
+  fi
+fi
+# Resume on every upgrade outcome: remove the hold, run all of reconcile (it ends in the resume path,
+# driven by the saved mode), and report the session separately from the package.
+if [ "$CLASS" = upgrade ] && [ -n "$HOLD" ]; then
+  say "Resuming the Wi-Fi repeater (up to 345 s)..."
+  dev "busybox setsid /system/bin/sh $R resume --token $HOLD </dev/null >/dev/null 2>&1 & sleep 2"
+  REP_SESSION="resume still running (see Internet source in the UI)"
+  t=0
+  while [ $t -lt 345 ]; do
+    ST=$(dev "sh $R status")
+    sv() { printf '%s\n' "$ST" | sed -n "s/^$1=//p" | head -1; }
+    if [ "$(sv hold)" = 0 ] && ! dev "busybox pgrep -f 'repeater[.]sh resume'" | grep -q .; then
+      if [ "$(sv mode)" = 4g ]; then REP_SESSION="not needed (saved mode 4G only)"
+      elif [ "$(sv active)" = wifi ]; then REP_SESSION="resumed"
+      else REP_SESSION="resume failed: $(sv result | sed 's/^code=//; s/ at=.*//') (back-off keeps retrying)"; fi
+      break
+    fi
+    sleep 5; t=$((t+5))
+  done
+fi
+# A device left without the patched app (fresh install, skipped or rolled back) gets no repeater scripts:
+# 3605 then reports repeater_installed=false, the UI hides the page, and no guard loop runs for nothing.
+if [ "$CLASS" != upgrade ] && [ "$REP_STATUS" != installed ]; then
+  dev 'N=/data/local/nui; for f in guard ensure reconcile; do P=$(cat $N/run/$f.pid 2>/dev/null); [ -n "$P" ] && busybox grep -q repeater /proc/$P/cmdline 2>/dev/null && kill $P; done
+    busybox pkill -f "repeater[.]sh guard"; rm -f $N/bin/repeater.sh $N/bin/repeater-dhcp.sh $N/bin/repeater-supervise.sh; true' >/dev/null 2>&1 || true
+fi
+if [ "$CLASS" != other ] || [ -n "$REP_STATUS" ]; then
+  say "Wi-Fi repeater: ${REP_STATUS:-installed}"
+  [ -n "$REP_PKG" ] && say "  Package: $REP_PKG"
+  [ -n "$REP_SESSION" ] && say "  Session: $REP_SESSION"
+fi
 
 if [ "$REBOOT" = 1 ]; then say "Rebooting..."; adb reboot
 elif [ "$NEEDS_REBOOT" = 1 ]; then warn "Reboot once so SMS receiving takes effect: adb reboot (or ./install.sh --reboot)"; fi

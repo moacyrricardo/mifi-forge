@@ -85,19 +85,26 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    repeater isn't running (at boot, after a failed network switch or an interrupted one), the stock
    hotspot still comes up so the UI stays reachable, but a cellular block owned by the saved mode (`nui_nocell`) keeps clients and
    their DNS off cellular. Clients see "connected, no internet" until the uplink returns (R2·D1).
-   *Wi-Fi only* takes effect **when the user selects it**: the block goes up before the switch
-   starts, and a failed switch returns to the previous mode and its block state (§3, "Mode and
-   profile"). Two bounded gaps remain: a boot window before `heal.sh` first runs, and up to the rule
-   guard bound (≤ 3 s) if `netd` drops the block (Known Gaps).
+   *Wi-Fi only* takes effect **at acceptance**: the moment the sidecar answers "switching". The
+   block is installed and checked **before** that answer is sent. A failed switch returns to the
+   previous mode and its block state (§3, "Mode and profile"). The same exceptions as the upstream
+   boundary (Decision 9) apply to the block, all logged (Known Gaps):
+   - a boot window before `heal.sh` first runs;
+   - up to the guard bound (≤ 5 s) if `netd` drops the block;
+   - up to 65 s if the guard and its respawn loop both die (`heal.sh`'s 60 s loop, which doesn't
+     use the radio lock, restarts them; then the 5 s guard bound).
 6. **A watchdog is required, not optional.** It is the answer to the observed uplink drop.
 7. **Switches are transactions.** Every step has a deadline and an undo, and the whole transaction,
    recovery and its verification included, has one total deadline. A failed switch rolls back to the
    previous working state (the repeater session that was running before, or else the stock hotspot),
    verifies it, releases the lock, and leaves a result the UI can read after reconnecting. Checks are
-   never skipped. If verification can't finish inside the budget, the final recovery step hands the
-   radio back to the vendor app, whose own guard re-enables the stock hotspot (observed within
-   about 20 s). `heal.sh` then completes and verifies recovery, and `3605` reports
-   `recovery=pending` until it does.
+   never skipped. Recovery counts as verified only when the stock hotspot is tethered **and** the UI
+   answers. The radio is always handed back to the vendor app (flag removed) inside the recovery
+   budget, from a reserved slice that earlier actions can't consume. If verification can't finish
+   in time, the vendor's own guard re-enables the stock hotspot (observed within about 20 s), and
+   `heal.sh` keeps verifying. `3605` reports `recovery=pending` until it verifies. If it never
+   verifies (`recovery=failed`), there is **no guaranteed return time**, and the user's ways back
+   are listed in Known Gaps.
 8. **One owner of the radio at a time.** The flag file decides whether the vendor app or the repeater
    owns the radio. It is reconciled at boot, after a reset, and after an interrupted switch. A live
    lock holder is never displaced.
@@ -105,11 +112,12 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    on `wlan1`. The boundary exists as two independent copies (`filter` and `mangle`), so losing
    either one opens nothing (R2·D2). A rule guard that does not wait for the radio lock re-checks
    both every 2 s, including during a switch. Two accepted exceptions, both logged (Known Gaps):
-   - both copies vanishing at once, bounded by the guard (**≤ 3 s**, even if the guard has just
-     crashed and is respawned);
-   - the guard and its respawn loop dying together, which falls back to a 5 s bound while repeating
-     (the probe loop restarts the guard) and 60 s otherwise. The hotspot is always WPA2/AES,
-   and an unsupported setting is refused rather than opened.
+   - both copies vanishing at once, bounded by the guard (**≤ 5 s** from loss to repair, including a
+     respawn, waiting for `rules.lock` and the repair itself);
+   - the guard and its respawn loop dying together: up to 65 s (`heal.sh`'s 60 s loop, which doesn't
+     use the radio lock, restarts them; then the 5 s guard bound).
+
+   The hotspot is always WPA2/AES, and an unsupported setting is refused rather than opened.
 10. **Install by default, skip cleanly** (D4·A). `install.sh` adds the repeater when the PC has the
     patching tools and the stock vendor app checks out; otherwise it installs the rest and says why
     the repeater was skipped. **An upgrade keeps the working state** (R2·D5): re-running the
@@ -185,22 +193,38 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
 
 **On an upgrade,** before the base install copies anything:
 
-1. `repeater.sh hold` creates `run/repeater/hold`, so `heal.sh`'s restart during the install
-   (`install.sh:112–114`) doesn't resume the repeater halfway through. While the hold exists,
-   `reconcile`, `ensure` and back-off retries do nothing. The rule guard keeps running. A hold older
-   than 30 minutes is ignored and logged, so a crashed installer can't park the repeater forever.
-   This is a maintenance marker, not a lock: the radio lock still serializes everything.
-2. `repeater.sh stop` runs, so the device is on the stock hotspot with the LAN back on
+1. `repeater.sh hold` takes the radio lock (so no transaction is in flight), waiting up to **410 s**
+   (the longest transaction). If it still can't get the lock, nothing is changed and the repeater
+   part of the install reports `skipped: busy` (the base install still runs). Otherwise it writes
+   `run/repeater/hold` with a random installer token, and releases the lock. This stops `heal.sh`'s
+   restart during the install (`install.sh:112–114`) from resuming the repeater halfway through.
+   **While a valid hold exists:**
+   - `reconcile`, `ensure` and back-off retries do nothing. The rule guard keeps running.
+   - **Manual actions are refused too.** `3602`, `3603` and `3604`, and any `start`, `stop` or
+     `resume` without the installer's token, answer `busy_upgrade`. The UI shows "an update is being
+     installed". Only `install.sh`, passing the token, can switch the radio.
+   - A hold older than 30 minutes is ignored and logged, so a crashed installer can't park the
+     repeater forever.
+
+   The hold is a maintenance marker, not a lock: the radio lock still serializes everything.
+2. `repeater.sh stop --token <t>` runs, so the device is on the stock hotspot with the LAN back on
    192.168.100.0/24. The saved `mode`, the saved networks and `nui_nocell` (in *Wi-Fi only*) are
    **kept**.
+   - **Before any package change** (`pm install -r` in the preflight below, or a rollback), `install.sh`
+     verifies the stock handoff under the radio lock: no `repeater.on`, an empty journal, no
+     `recovery` or `commit` file, none of our processes, `hostapd` from `netd` running, `wlan0` tethered, and the
+     UI answering.
+   - If that check fails, the package is left untouched, and the repeater part of the install
+     reports `skipped: device not in stock handoff`.
 3. The base install runs as today. It copies over the existing stash (`install.sh:71–81`) and restarts
    `heal.sh` (`install.sh:112–114`).
 4. The preflight below runs. **If it skips** (missing tools, for example), the installed update stays
    in place and keeps working with the new scripts.
 5. **Resume, on every upgrade outcome** (preflight skipped, re-patch succeeded, re-patch rolled
-   back): `repeater.sh resume` removes the hold and runs the resume path of `reconcile` (§3). That
-   path starts from the saved mode, not from the flag. `install.sh` then waits up to **340 s** (the
-   60 s handoff wait plus the 280 s `start` deadline) and reports two things **separately**:
+   back): `repeater.sh resume` removes the hold and then runs **all of `reconcile`** (steps 1–8,
+   §3). That finishes any commit or recovery left over, then takes the resume path, which starts from
+   the saved mode, not from the flag. `install.sh` then waits up to **345 s** (the
+   60 s handoff wait plus the 285 s `start` deadline) and reports two things **separately**:
    - **Package:** our update installed, which version, or rolled back to which version.
    - **Session:** `resumed` (with the network), `not needed` (saved mode `4g`), or `resume failed:
      <result>`, or `resume still running` if the wait ran out (with a pointer to the UI's status,
@@ -266,7 +290,18 @@ page.
   - `prev`: when switching networks while repeating, the session being replaced: its mode, its LAN,
     and a **full copy of its network profile** (SSID and hashed PSK, as in the saved file), not just
     an id. A failed switch restores from this copy (S1).
-  - `hold`: present only while `install.sh` is upgrading (§2)
+  - `hold`: present only while `install.sh` is upgrading (§2); holds the installer's token
+  - `mode.pending`: the mode a running transaction is trying to commit ("Mode and profile")
+  - `network`: the committed network (SSID) the resume path joins
+  - `commit`: present only between step 13's commit point and the end of its roll-forward
+  - `recovery`: present only while a recovery is `pending`; lists unfinished recovery actions and
+    the attempt count
+  - `lease.pending`: an overlapping renewed lease waiting for the renewal transaction
+  - **Every file here is root-owned, mode 600, written atomically (temporary file, then rename)**,
+    and covered by `heal.sh`'s exclusion (§6). Only root processes read them (`repeater.sh`,
+    `heal.sh`, the sidecar CGI).
+- **Firewall state** lives next to it in `/data/local/nui/run/`: `rules.want` and `rules.lock` (600,
+  root), and `guard.pid`.
 - **Saved networks** live in `/data/local/nui/wifi/wpa_supplicant.conf` (dir 700, file 600). Each
   network holds the **hashed** PSK from `wpa_passphrase`, never the plain password. Every file here is
   created with `umask 077` and is excluded from `heal.sh`'s permission sweep (§6).
@@ -294,9 +329,20 @@ actually running. They change only at defined points.
 - `3604 mode` and `3602 join` record the requested mode as `mode.pending` and run a transaction.
   `mode` itself changes only at the transaction's commit (step 13). A failed transaction deletes
   `mode.pending`, so `mode` keeps its previous value.
-- **The cellular block follows the requested mode at acceptance:**
-  - If the requested mode is *Wi-Fi only*, step 2 adds `nui_nocell` **before** the hotspot drops.
-    The attempt itself never uses cellular.
+- **Acceptance is the moment the sidecar answers "switching"**, and it is ordered like this inside
+  the `3602` / `3604` handler, synchronously, before the answer is sent:
+  1. Take the radio lock (step 1, 10 s wait; on timeout answer "busy", and nothing has changed).
+  2. Write the candidate (for `3602`) and `mode.pending`.
+  3. If the requested mode is *Wi-Fi only*: under `rules.lock`, add `nui_nocell` to `rules.want`,
+     insert it, and check it with `iptables -C`.
+  4. Answer "switching", then continue the transaction in the background. The background process
+     inherits the lock's file descriptor, so the lock is never released in between.
+
+  So from the instant the UI is told "switching", client and resolver traffic is already blocked
+  from cellular, even if an existing 4G session was running.
+- **The cellular block follows the requested mode:**
+  - If the requested mode is *Wi-Fi only*, the block is in place from acceptance (above), before the
+    hotspot drops. The attempt itself never uses cellular.
   - If the requested mode isn't *Wi-Fi only*, `nui_nocell` is removed only as part of the commit.
   - **Every removal of a guarded chain runs in this order, under `rules.lock`:** take it out of
     `rules.want`, delete the chain, then commit or continue. The guard can never see a chain that is
@@ -315,18 +361,41 @@ actually running. They change only at defined points.
     of `rules.want`, deletes it, and writes `mode=4g`.
 - After a **committed** *Wi-Fi only*, a later uplink loss, reboot or failed retry stays in *Wi-Fi
   only* with the block up, and retries with back-off (see `ensure`). That is the point of the mode.
+- **Check on hardware:** from *4G only* with a client streaming, request *Wi-Fi only* with a wrong
+  password. Record the time of the "switching" answer. From that instant until the failure is
+  reported, the `rmnet` counters must show no client or resolver traffic. After the failure (back on
+  *4G only*), traffic resumes.
 
 **Network profile.**
 
 - `3602 join` never edits the saved networks. It writes the new network, hashed, to
   `wifi/candidate.conf`, and `start` joins with that file.
 - **Only at commit** (step 13) is the candidate merged into `wpa_supplicant.conf`, replacing any
-  entry with the same SSID. The merge is atomic: a new file is written, then renamed over the old
-  one.
+  entry with the same SSID.
+- **One durable commit decision (S9).** Step 13 first writes `run/repeater/commit` atomically
+  (temporary file, then rename). It records the new mode, the selected network (SSID) and the
+  candidate's path. **That rename is the commit point:**
+  - Before it, nothing durable has changed: a crash rolls back (candidate dropped, `mode`,
+    `network` and the saved networks unchanged).
+  - After it, the commit always **rolls forward**, idempotently:
+    1. merge the candidate into the saved networks (new file, then rename), skipped if the
+       candidate is already gone;
+    2. write `mode`, and `network` (the network the resume path joins);
+    3. set the block for the new mode;
+    4. delete `mode.pending`, `prev`, and finally the candidate;
+    5. clear the journal and delete `commit`.
+
+    `reconcile` finishes a roll-forward that a crash interrupted, before anything else.
+  - So after any crash, `mode`, `network` and the saved profile are either all old or all new, and
+    the resume path joins the matching network.
 - On failure the candidate is deleted, and the saved entry, possibly for the same SSID with the old
   password, is untouched.
 - Re-joining the same network with a changed password therefore can't destroy the working entry.
   The `prev` restore uses its own full copy, not the saved file.
+- **Check on hardware (commit):** kill the transaction (`kill -9`), and separately reboot, right
+  after each write of step 13 (before `commit`, after `commit`, after each roll-forward write).
+  After `reconcile`, `mode`, `network` and the saved entry must be consistently old or new, and the
+  session that comes back must match them.
 - **Check on hardware:** while repeating network X, join X again with a wrong password. The switch
   must fail at step 7, and the original session must come back on its original LAN with the old
   entry intact. `result` must read `wrong_password, restored=prev`.
@@ -337,27 +406,48 @@ actually running. They change only at defined points.
 restarts it if it has died). It runs every **2 s**, independent of the radio lock and of the hold.
 
 - It reads `run/rules.want`, the list of chains that must currently exist:
-  - `nui_nocell` while it is wanted: from step 2 of a transaction into *Wi-Fi only*, or while *Wi-Fi
-    only* is committed, until a removal (above) takes it out
+  - `nui_nocell` while it is wanted: from acceptance of a transaction into *Wi-Fi only*, or while
+    *Wi-Fi only* is committed, until a removal (above) takes it out
   - `nui_rep_in` and `nui_rep_in_m` from step 3 until their undo
   - `nui_rep_fwd`, NAT and the table-100 rules while a session runs
-- **Each pass runs entirely under `run/rules.lock`:** it reads `rules.want`, checks each entry with
-  `iptables -C` (or `ip rule show`), and re-adds whatever is missing. Transaction steps take the same
+- `rules.want` lists **every rule** of each chain (and the jump that hooks the chain in), not just
+  the chain names.
+- **Building a chain is atomic from the guard's point of view:** create the chain, add all its rules,
+  and insert the jump into `INPUT` / `PREROUTING` / `FORWARD` / `OUTPUT` **last**. A half-built chain
+  is never hooked in. If the critical section is killed mid-build, the next guard pass finds the jump
+  missing (or a rule missing), flushes the chain and rebuilds it.
+- **Each pass runs entirely under `run/rules.lock`:** it reads `rules.want`, checks **each rule** with
+  `iptables -C` (or `ip rule show`), and rebuilds any chain with a missing rule as above. Transaction steps take the same
   lock whenever they change rules or `rules.want`. Removals always take the chain out of
   `rules.want` before deleting it. So the guard can never re-add a chain that an undo is
   deliberately removing.
 - **Supervision:** `heal.sh` starts the guard under a one-line respawn loop (`while :; do repeater.sh
   guard; sleep 1; done`, under `setsid`), so a crashed guard is back within about 1 s. `heal.sh`'s
-  60 s loop restarts the respawn loop itself if it is gone. The transaction and `ensure`'s probe
-  loop also check `run/guard.pid` and restart the guard if needed.
+  60 s loop, which never takes the radio lock, restarts the respawn loop itself if it is gone. That is
+  the only supervision the bound relies on: if both the guard and its respawn loop die, the bound
+  is **≤ 65 s** (60 s + 5 s), also during a switch.
 - Every re-add is logged with the chain, the **last time it was seen**, and the repair time.
-- So the protection bound is **≤ 3 s** (the 2 s period, one check, and about 1 s of respawn if the
-  guard has just crashed), **including during a long switch**, when `ensure` is skipping its turns.
+- **Loss-to-repair bound: ≤ 5 s**, measured from a chain disappearing to it being back, **including
+  during a long switch** when `ensure` is skipping its turns. It is built from limits the spec
+  enforces:
+  - 2 s guard period;
+  - ≤ 1 s respawn if the guard has just crashed;
+  - ≤ 1 s waiting for `rules.lock`: **no holder keeps `rules.lock` longer than 1 s**, because the
+    whole critical section (a guard pass, a transaction's rule change in steps 3 and 11, the
+    renewal's rebuild, any removal) runs under **one** `busybox timeout 1`, not one per call;
+  - ≤ 1 s for the repair itself (the guard's own critical section, under the same single timeout).
+
+  If a critical section hits its timeout, the atomic-build rule above means the result is at worst
+  "not hooked in yet", which the next pass repairs.
+
   `ensure` no longer re-applies rules; it only probes and recovers the uplink.
-- **Check on hardware (contention):** start a switch that holds the lock (for example one that
-  will time out at step 7). Meanwhile delete `nui_rep_in` and `nui_rep_in_m` together, then
-  `nui_nocell`. Each must be back within 3 s while the switch is still running, with matching log
-  entries. Probes from upstream to `:80`, `:8088` and `:22345` must fail except inside the logged
+- **Check on hardware (contention):** start a switch that holds the radio lock (for example one
+  that will time out at step 7). Meanwhile, in the worst combination:
+  - kill the guard just before its pass;
+  - have a test helper hold `rules.lock` for its full 1 s;
+  - delete `nui_rep_in` and `nui_rep_in_m` together, then `nui_nocell`.
+
+  Each must be back within 5 s while the switch is still running, with matching log entries. Probes from upstream to `:80`, `:8088` and `:22345` must fail except inside the logged
   window.
 
 #### Accepted starting states
@@ -397,16 +487,25 @@ button), the transaction recovers as below and then runs the reset guard. On any
 | Stage | What | Budget | Verified by |
 |---|---|---|---|
 | R1 | *Only from our own state, with the client-mode driver and `wlan1` still live:* tear down the failed attempt (undo of steps 11→7, 30 s), then restore the `prev` session (steps 7–12 with the `prev` profile and LAN, 125 s) | 155 s | step 12's probe passes |
-| R2 | Stock fallback: undo whatever is still up, in reverse (our `hostapd`, `wpa_supplicant`, lease, a LAN move back to 192.168.100, `rmmod wlan`), then remove the flag and `am broadcast … --ez on false` | 60 s | `hostapd` from `netd` running and `wlan0` tethered |
-| R3 | Wait for the stock hotspot | 30 s | `wlan0` tethered; the UI answers on 192.168.100.1 |
+| R2 | Stock fallback in three capped slices: **R2a** (15 s) stop our `hostapd`, `wpa_supplicant` and `udhcpc`, and release the lease; **R2b** (30 s) move the LAN back to 192.168.100; **R2c** (15 s, **reserved**: always runs, even if R2a or R2b ran out) `rmmod wlan`, **remove the flag**, `am broadcast … --ez on false` | 60 s | `hostapd` from `netd` running and `wlan0` tethered |
+| R3 | Wait for the stock hotspot | 30 s | **stock verified** (below) |
+
+**Stock verified** means all of: `hostapd` from `netd` running, `wlan0` tethered, `http://<lan>.1/`
+answering from Jetty, and the sidecar answering on `<lan>.1:8088`. R3, `stop`, `install.sh` and
+`reconcile` all use this same definition. A tether with a dead UI is **not** verified.
+
+Removing the flag is a file delete, so R2c always completes it. If `rmmod` fails, the flag is still
+removed (the radio goes back to the vendor app either way), and the failed `rmmod` is recorded for
+`reconcile`.
 
 R1 is skipped from the stock handoff, and whenever the driver isn't in client mode or `wlan1` is
 gone (after a reboot, for example). R2 runs if R1 is skipped or fails. R3 always follows R2. Inside a
 stage, each undo action has the same deadline as its forward step, but **the stage budget wins**:
 when a stage's budget runs out mid-stage, the stage counts as failed and recovery moves on at once.
-R1 moves to R2, R2 moves to R3, and anything R2 left undone is recorded in the journal and finished
-by `reconcile` step 3. The individual deadlines are upper bounds per action, not a sum that must
-fit.
+R1 moves to R2, R2's slices move on as described, and R2 moves to R3. Anything left undone is
+written to **`run/repeater/recovery`**, a file separate from the journal: the unfinished actions
+plus `recovery=pending`. `reconcile` step 4 finishes them. The individual deadlines are upper bounds
+per action, not a sum that must fit.
 
 **R1 success is a commit of the old state:** `mode` stays as committed, `mode.pending` and the
 candidate are deleted, `prev` is deleted, the journal is cleared, `result=<error>, restored=prev,
@@ -414,35 +513,36 @@ recovery=verified`, and the lock is released.
 
 **Deadlines (S3).**
 
-- **Forward budget:** step 2 is 5 s and steps 3–12 are 175 s: **180 s** from the stock handoff. From
-  our own state, 4′ (15 s) replaces steps 4–6 (45 s): **150 s**.
+- **Forward budget:** step 2 is 5 s, steps 3–12 are 175 s and step 13 (the commit) is 5 s: **185 s**
+  from the stock handoff. From our own state, 4′ (15 s) replaces steps 4–6 (45 s): **155 s**. After
+  the commit point, step 13 only rolls forward, so a failure there doesn't trigger recovery.
 - **Recovery budget, reserved up front:** from the stock handoff, R2 + R3 = **90 s**. From our own
   state, R1 + R2 + R3 = **245 s**.
 - **Total deadline**, with the 10 s lock wait:
-  - **From the stock handoff:** 10 + 180 + 90 = **280 s**. The forward phase is cut off at 190 s.
-  - **From our own state:** 10 + 150 + 245 = **405 s**. The forward phase is cut off at 160 s.
+  - **From the stock handoff:** 10 + 185 + 90 = **285 s**. The forward phase is cut off at 195 s.
+  - **From our own state:** 10 + 155 + 245 = **410 s**. The forward phase is cut off at 165 s.
 
   Recovery always gets its full budget.
 - **Checks are never skipped.** If R3's check hasn't passed when its budget ends, the transaction
-  still exits. But by then R2 has already removed the flag and unloaded our driver, so the
-  **vendor's own guard** (`RefreshAlarmReceiver`, about every 20 s) re-enables the stock hotspot by
-  itself. That is the behaviour observed during the investigation whenever the hotspot disappeared
-  without the flag.
-  - The transaction writes `result=<error>, recovery=pending` and leaves the journal marked
-    `recovery_pending`.
-  - `heal.sh`'s next pass (within 60 s) sees the marker and runs `reconcile`, which handles it (see
-    `reconcile` step 3). The marker stays until recovery is `verified` or `failed`.
+  still exits. But R2c has already removed the flag, so the **vendor's own guard**
+  (`RefreshAlarmReceiver`, about every 20 s) re-enables the stock hotspot by itself. That is the
+  behaviour observed during the investigation whenever the hotspot disappeared without the flag.
+  - The transaction writes `result=<error>`, writes `run/repeater/recovery` (`recovery=pending` plus
+    anything left undone), clears the journal, and releases the lock.
+  - `heal.sh`'s next pass (within 60 s) sees the `recovery` file and runs `reconcile`, which handles
+    it (see `reconcile` step 4). The file stays until recovery is `verified` or `failed`.
   - `3605` reports `recovery` alongside `result`. The UI shows "restoring the hotspot…" while it is
     `pending`.
-- **Worst case without a hotspot:** the total deadline (280 s, or 405 s when switching networks while
-  repeating), plus up to three `reconcile` passes (3 × 60 s) if recovery has to finish through the
-  vendor guard and `heal.sh`, on a failed attempt whose recovery also struggles. A typical failure, such as a wrong password at step 7, costs under a
+- **Outage ceiling, for recoveries that verify:** the total deadline (285 s, or 410 s when switching
+  networks while repeating), plus up to three `reconcile` passes (3 × 60 s) if verification only
+  succeeds through the vendor guard and `heal.sh`. **A recovery that ends `failed` has no ceiling**
+  (see Known Gaps for the ways back). A typical failure, such as a wrong password at step 7, costs under a
   minute.
 
 | # | Step | Deadline | Undo |
 |---|------|----------|------|
 | 1 | Verify the accepted starting state; take the lock | 10 s (lock wait) | release the lock |
-| 2 | Pre-check: the candidate (or saved) profile exists, and the hotspot settings are supported (WPA2/AES, see "Hotspot security"). If the requested mode is *Wi-Fi only*, add `nui_nocell` to `rules.want` and apply it | 5 s | restore the previous mode's block state; delete `mode.pending` and the candidate |
+| 2 | Pre-check: the candidate (or saved) profile exists, and the hotspot settings are supported (WPA2/AES, see "Hotspot security"). If the requested mode is *Wi-Fi only*, **verify** that `nui_nocell` (installed at acceptance) is present | 5 s | restore the previous mode's block state; delete `mode.pending` and the candidate |
 | 3 | Insert `nui_rep_in` and its `mangle` twin (see "Upstream boundary") **before** `wlan1` gets any address | 5 s | remove both chains |
 | 4 | Create `repeater.on`, broadcast `on=true`, wait for `hostapd` to exit and the `wlan` module to unload | 20 s | remove the flag, broadcast `on=false` |
 | 5 | `insmod wlan.ko`, check `con_mode=0` | 15 s | `rmmod wlan` |
@@ -453,13 +553,17 @@ recovery=verified`, and the lock is released.
 | 10 | Write `/data/misc/wifi/nui-hostapd.conf` and start `/system/bin/hostapd` (see "Hotspot security"); wait for `AP-ENABLED` | 20 s | kill our `hostapd`, delete the config |
 | 11 | Routing and firewall (see "Routing"); point `dnsmasq` at the upstream DNS with `ndc tether dns set` | 10 s | remove rules, table and chains; restore the DNS servers |
 | 12 | Probe: the upstream router answers, and a DNS lookup through `dnsmasq` succeeds | 15 s | none (the steps above unwind) |
-| 13 | **Commit:** merge the candidate into the saved networks (atomic rename); `mode.pending` → `mode`; set the block for the committed mode; set `result=ok`; delete `prev`; clear the journal; release the lock; run `heal.sh` if the vendor service was restarted | n/a | none |
+| 13 | **Commit** (see "Mode and profile", one durable commit decision): write `commit` atomically (the commit point), then roll forward: merge the candidate, write `mode` and `network`, set the block, delete `mode.pending`, `prev` and the candidate, set `result=ok`, clear the journal, delete `commit`, release the lock; run `heal.sh` if the vendor service was restarted | 5 s | none after the commit point (it only rolls forward) |
 
 `stop` is the same transaction run as undo: it unwinds whatever the journal and the live state show,
 in reverse, then restores the stock hotspot and verifies it. Its budget is R2 + R3 (**90 s**). If
-R3's check doesn't pass in time, it leaves `recovery_pending` exactly as a failed `start` does. It always ends with no `repeater.on`,
-an empty journal, the LAN back on 192.168.100.0/24 (with `lan` and the sidecar following), and
-`result` set. **`stop` never removes `nui_nocell`, and never changes `mode`**. See "Mode and profile"
+R3's check doesn't pass in time, it writes the `recovery` file exactly as a failed `start` does. It
+always ends with:
+- no `repeater.on` (R2c is reserved);
+- an empty journal;
+- `result` set;
+- the LAN back on 192.168.100.0/24 (with `lan` and the sidecar following), or, if R2b ran out, the
+  unfinished LAN move recorded in the `recovery` file for `reconcile`. **`stop` never removes `nui_nocell`, and never changes `mode`**. See "Mode and profile"
 for when the block changes.
 
 #### Routing
@@ -484,7 +588,8 @@ by the repeater transaction:
   `reconcile` and before starting the rule guard. From then on, the rule guard keeps it present
   (2 s period) for as long as `rules.want` lists it.
 - **When it is added and removed** (see "Mode and profile"):
-  - It is **added** at step 2 of a transaction whose requested mode is *Wi-Fi only*.
+  - It is **added** at acceptance of a transaction whose requested mode is *Wi-Fi only* ("Mode and
+    profile"); step 2 only verifies it.
   - It is **removed** at the commit of a mode other than *Wi-Fi only*, by the undo of a failed
     switch *into* *Wi-Fi only* (back to the previous mode's state), or by the reset guard.
   - `stop`, and the undo of a failed switch while *Wi-Fi only* is committed, never remove it.
@@ -511,7 +616,7 @@ Repeat:
 - after a failed switch from *4G only* into *Wi-Fi only* (the device must end on *4G only*, with the
   block gone and `result` saying why);
 - **during repair:** delete `nui_nocell` while a client streams and resolves names. Client traffic
-  and resolver traffic may reach `rmnet` only inside the guard's logged window (≤ 3 s), visible on
+  and resolver traffic may reach `rmnet` only inside the guard's logged window (≤ 5 s), visible on
   the counters.
 
 `nui_rep_fwd` (`br0 → wlan1` ACCEPT, `wlan1 → br0` ESTABLISHED,RELATED) goes **after** `nui_acl_fwd`,
@@ -704,36 +809,39 @@ In order, under the lock:
 
 1. If `mificonfig.json` is missing: treat it as a reset (above).
 2. If the hold exists and is younger than 30 minutes: stop here.
-3. If the journal is marked `recovery_pending`:
-   - First finish any R2 actions the journal shows as not done (for example the flag still present,
-     or our `hostapd` still running).
-   - Then re-verify the stock tether, repeating the broadcast if needed.
-   - If it is tethered: `recovery=verified`, and clear the marker.
-   - Otherwise count the attempt in the journal and keep the marker for the next pass.
-   - After the third failed pass: `recovery=failed`. Clear the marker and fall through to steps 5–6,
-     which hand the radio back to the vendor app completely (Decision 12). **In this pass, step 6's
-     `stop` does not set `recovery_pending` again**: it logs the outcome and leaves the rest to the
+3. If `run/repeater/commit` exists: finish the roll-forward (see "Mode and profile") and delete it.
+   The committed `mode` and `network` now hold, and step 8's resume path brings the session up if
+   none is running. `result=ok, committed_after_interrupt`.
+4. If `run/repeater/recovery` exists:
+   - First finish the unfinished actions it lists (for example a LAN move back, or a failed
+     `rmmod`). The flag is already gone, because R2c is reserved.
+   - Then check **stock verified** (tether **and** UI), repeating the broadcast if needed.
+   - If verified: `recovery=verified`, and delete the file.
+   - Otherwise count the attempt in the file and keep it for the next pass.
+   - After the third failed pass: `recovery=failed`. Delete the file and fall through to steps 6–7,
+     which hand the radio back to the vendor app completely (Decision 12). **In this pass, step 7's
+     `stop` does not write a new `recovery` file**: it logs the outcome and leaves the rest to the
      vendor guard, so the cycle can't repeat forever. A later user action or boot starts fresh.
-4. If the journal is otherwise not empty: an interrupted transition.
+5. If the journal is not empty: an interrupted transition (crashed before its commit point).
    - First make `lan` match `br0`'s actual address and rebind the sidecar ("Interrupted move").
    - Then recover as a failed transaction would: R1 only if `prev` exists **and** the client-mode
      driver and `wlan1` are still live, otherwise R2/R3 (after a reboot that is always R2/R3, and
-     the resume path in step 7 then restarts the committed session). This uses the same 245 s
-     budget and the same `recovery_pending` handling.
+     the resume path in step 8 then restarts the committed session). This uses the same 245 s
+     budget and the same `recovery` file handling.
    - Drop `mode.pending` and the candidate, and set the block to match the committed `mode`.
    - Set `result=interrupted`.
-5. If `repeater.on` exists but nothing of ours is running (for example after a reboot): remove the
+6. If `repeater.on` exists but nothing of ours is running (for example after a reboot): remove the
    flag so the vendor guard works again.
-6. If the flag is absent but our processes, rules or interfaces exist: `stop`.
-7. **Resume path.** It is driven by the saved mode, **not by the flag**. It is the same code
-   `repeater.sh resume` runs after an upgrade. It applies when:
+7. If the flag is absent but our processes, rules or interfaces exist: `stop`.
+8. **Resume path.** It is driven by the saved mode, **not by the flag**. It is the same code
+   `repeater.sh resume` reaches after an upgrade, once steps 1–7 have run. It applies when:
    - the committed `mode` is `wifi` or `wifi_backup`,
    - no session is running,
    - the journal is empty, and
    - there is no hold.
 
-   It waits up to **60 s** for the stock hotspot (the handoff state), then runs `start` with the last
-   committed network. If the hotspot doesn't come up in time, it sets
+   It waits up to **60 s** for the stock hotspot (the handoff state), then runs `start` with the
+   committed `network`. If the hotspot doesn't come up in time, it sets
    `result=resume_no_handoff` and leaves the retry to back-off. If `start` itself fails, it schedules
    back-off retries (see `ensure`). In *Wi-Fi only*,
    `nui_nocell` is already in place from `heal.sh`'s first pass and the rule guard, so the stock
@@ -775,8 +883,10 @@ is bound to `<lan>.1`, normally 192.168.100.1.
   - never pass the SSID or password to a shell unquoted (write them to the config file through a
     helper, never with `eval`), and never log them
   - take the repeater lock; answer "busy" while a transition runs
-  - `3602` and `3604` return at once with "switching" (the hotspot is about to drop) and finish in the
-    background
+  - `3602` and `3604` answer "switching" only **after** acceptance (lock taken, `mode.pending`
+    written, and the block installed and checked if *Wi-Fi only* was requested; see "Mode and
+    profile"), then finish in the background. The hotspot is about to drop.
+  - Under a valid upgrade hold, `3602`, `3603` and `3604` answer `busy_upgrade`
 
 ### 5. UI (`newui/js/nui/`)
 
@@ -817,9 +927,15 @@ binaries non-executable and the saved-network file world-readable. Required chan
 - **Post-heal check:** verify those modes and log any mismatch to the sidecar log, and never log file
   contents.
 - **First pass at boot:** if the committed `mode` is `wifi`, add `nui_nocell` (§3, "Routing") before
-  anything else. Then start the **rule guard** (`repeater.sh guard`, §3), and restart it on every
-  loop if its pid is gone. Then call `repeater.sh reconcile` once, then `repeater.sh ensure` from the
-  existing loop. Every loop also runs `reconcile` if the journal is marked `recovery_pending`.
+  anything else. Then start the **rule guard** (`repeater.sh guard`, §3).
+- **Every pass of the 60 s loop starts with the guard check:** restart the respawn loop if its pid
+  is gone. This is the first action of every pass, and it never waits for anything.
+- **`reconcile` and `ensure` run in the background**, as separate `setsid` children with their own
+  pid files. They are never started twice: a pass skips starting one whose pid is still alive. The
+  60 s loop itself therefore never blocks on the radio lock, a recovery (up to 245 s) or a resume
+  (up to 345 s), and the ≤ 65 s supervision bound holds at all times. At boot, `reconcile` is
+  started once. On later passes it is started again if `run/repeater/recovery` or
+  `run/repeater/commit` exists, and `ensure` on every pass.
 - **Sidecar bind follows the LAN (R2·D4):** start `httpd` on `<lan>.1:8088`, where `<lan>` comes from
   `run/repeater/lan` (default `192.168.100`), instead of the fixed `192.168.100.1:8088`
   (`nui-api/heal.sh:24`). The "already listening" check compares the **address and port**
@@ -892,12 +1008,12 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   retries. Revisit if moves turn out frequent (lease renewals flapping).
 - **Upstream boundary is not literally continuous** (R2·D2). One flush of either `filter` or `mangle`
   opens nothing, but if `netd` flushed both at once, `:80` would be reachable from the upstream network
-  for up to the guard bound (≤ 3 s), also during a switch, or longer if the guard and its respawn
+  for up to the guard bound (≤ 5 s), also during a switch, or longer if the guard and its respawn
   loop both die (next gap). The guard log records
   last-seen and repair times. Whether `netd` on 4.4 touches either table is unverified. Revisit if
   testing shows both are flushed together.
 - **The cellular block can lapse for up to the guard bound** (R2·D1). If `netd` drops `nui_nocell`, client
-  and resolver traffic can reach cellular for up to the guard bound (≤ 3 s), until the guard re-adds it
+  and resolver traffic can reach cellular for up to the guard bound (≤ 5 s), until the guard re-adds it
   (logged). Same bound as the boundary.
 - **A failed switch into *Wi-Fi only* ends on the previous mode** (for example *4G only*), not on
   *Wi-Fi only* with no internet. The user's choice takes effect only when it works once. Revisit if
@@ -921,11 +1037,18 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
 - **Install results depend on the host** (D4·A). A PC with Java and `apktool` gets the repeater and a
   patched vendor app; one without them doesn't. Support has to ask which path ran; the install log
   says so. Revisit if keeping the vendor app stock matters more to most users.
-- **Hotspot downtime during a failed switch** can last up to the total deadline: 280 s from the stock
-  hotspot, or 405 s (about 7 minutes) when switching networks while repeating. Add up to 3 × 60 s if
-  recovery has to finish through the vendor guard and `heal.sh`. Typical failures cost under a minute.
-- **If the guard and its respawn loop both die,** protection falls back to `heal.sh`'s 60 s loop
-  (and to the probe loop's 5 s check while repeating) until they are restarted. This is logged.
+- **Hotspot downtime during a failed switch** can last up to the total deadline: 285 s from the stock
+  hotspot, or 410 s (about 7 minutes) when switching networks while repeating. Add up to 3 × 60 s if
+  verification only succeeds through the vendor guard and `heal.sh`. Typical failures cost under a
+  minute.
+- **A recovery that ends `failed` has no guaranteed return time** (S3). By then the flag is gone and
+  the radio belongs to the vendor app, whose guard keeps retrying on its own, but nothing bounds when
+  the hotspot and UI come back. The user's ways back are: reboot the device (power button, or unplug
+  and replug), which boots into the stock hotspot; the UI over USB (rndis); or the reset button.
+  Revisit if `failed` is ever seen in testing.
+- **If the guard and its respawn loop both die,** protection falls back to `heal.sh`'s 60 s loop,
+  which doesn't use the radio lock. Loss-to-repair is then ≤ 65 s, also during a switch. This is
+  logged.
 - **Switching between 4G and Wi-Fi drops hotspot clients for a few seconds.** The driver has to be
   reloaded either way.
 - **The `com.mififorge.REPEATER` broadcast is unprotected,** like the vendor's own

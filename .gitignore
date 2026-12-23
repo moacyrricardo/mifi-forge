@@ -30,3 +30,5 @@ nui-api/sms-receiver/build/
 dist/
 nui-api/wifi-tools/.cache/
 nui-api/wifi-tools/build/
+nui-api/mifiservice-patch/.cache/
+nui-api/mifiservice-patch/build/

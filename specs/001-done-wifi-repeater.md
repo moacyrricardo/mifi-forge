@@ -101,11 +101,18 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    recovery and its verification included, has one total deadline. A failed switch rolls back to the
    previous working state (the repeater session that was running before, or else the stock hotspot),
    verifies it, releases the lock, and leaves a result the UI can read after reconnecting. Checks are
-   never skipped. Recovery counts as verified only when the stock hotspot is tethered **and** the UI
-   answers. The radio is always handed back to the vendor app (flag removed) inside the recovery
-   budget, from a reserved slice that earlier actions can't consume. If verification can't finish
-   in time, the vendor's own guard re-enables the stock hotspot (observed within about 20 s), and
-   `heal.sh` keeps verifying. `3605` reports `recovery=pending` until it verifies. If it never
+   never skipped. Each way back has its own verification: a **restored previous session** (R1)
+   counts as verified when its own probe passes (step 12: upstream router and DNS answer), and the
+   stock hotspot is not required then, because the radio stays ours; a **stock fallback** (R2/R3)
+   counts as verified only when the stock hotspot is tethered **and** the UI answers ("stock
+   verified"). On a stock fallback the radio is always handed back to the vendor app (flag removed)
+   inside the recovery budget: removing the flag is the **first** action of a reserved slice that
+   earlier actions can't consume. If verification can't finish in time, the vendor's own guard
+   re-enables the stock hotspot (observed within about 20 s), and `heal.sh` keeps verifying.
+   `3605` reports `recovery=pending` until it verifies. **Recovery and resume are kept apart:** while
+   recovery is pending, and after it has failed, nothing restarts the repeater on its own (the
+   resume path is only taken after recovery is verified; after `failed`, only after a user action
+   or a reboot), so an automatic resume can never undo the handoff or hide the failure. If it never
    verifies (`recovery=failed`), there is **no guaranteed return time**, and the user's ways back
    are listed in Known Gaps.
 8. **One owner of the radio at a time.** The flag file decides whether the vendor app or the repeater
@@ -490,16 +497,20 @@ button), the transaction recovers as below and then runs the reset guard. On any
 | Stage | What | Budget | Verified by |
 |---|---|---|---|
 | R1 | *Only from our own state, with the client-mode driver and `wlan1` still live:* tear down the failed attempt (undo of steps 11→7, 30 s), then restore the `prev` session (steps 7–12 with the `prev` profile and LAN, 125 s) | 155 s | step 12's probe passes |
-| R2 | Stock fallback in three capped slices: **R2a** (15 s) stop our `hostapd`, `wpa_supplicant` and `udhcpc`, and release the lease; **R2b** (30 s) move the LAN back to 192.168.100; **R2c** (15 s, **reserved**: always runs, even if R2a or R2b ran out) `rmmod wlan`, **remove the flag**, `am broadcast … --ez on false` | 60 s | `hostapd` from `netd` running and `wlan0` tethered |
+| R2 | Stock fallback in three capped slices: **R2a** (15 s) stop our `hostapd`, `wpa_supplicant` and `udhcpc`, and release the lease; **R2b** (30 s) move the LAN back to 192.168.100; **R2c** (15 s, **reserved**: always runs, even if R2a or R2b ran out) **remove the flag first**, then `iw dev wlan1 del` and `rmmod wlan` (capped at 12 s), then `am broadcast … --ez on false` (capped at 3 s) | 60 s | `hostapd` from `netd` running and `wlan0` tethered |
 | R3 | Wait for the stock hotspot | 30 s | **stock verified** (below) |
 
 **Stock verified** means all of: `hostapd` from `netd` running, `wlan0` tethered, `http://<lan>.1/`
 answering from Jetty, and the sidecar answering on `<lan>.1:8088`. R3, `stop`, `install.sh` and
 `reconcile` all use this same definition. A tether with a dead UI is **not** verified.
 
-Removing the flag is a file delete, so R2c always completes it. If `rmmod` fails, the flag is still
-removed (the radio goes back to the vendor app either way), and the failed `rmmod` is recorded for
-`reconcile`.
+Removing the flag is a file delete that runs **first** in R2c, outside any timeout, so it always
+completes, even if `rmmod` then hangs and uses the whole slice. If `rmmod` fails or times out, the
+radio has already gone back to the vendor app, and the failed `rmmod` is recorded for `reconcile`.
+The trade-off of this order: the vendor guard may fire while `rmmod` is still running (a window of at
+most 12 s, against a guard period of about 20 s). Its hotspot start then fails against the
+still-loaded client driver and is retried by its next tick, or by our broadcast right after `rmmod`.
+`reconcile` step 4 removes the flag first too.
 
 R1 is skipped from the stock handoff, and whenever the driver isn't in client mode or `wlan1` is
 gone (after a reboot, for example). R2 runs if R1 is skipped or fails. R3 always follows R2. Inside a
@@ -512,7 +523,9 @@ per action, not a sum that must fit.
 
 **R1 success is a commit of the old state:** `mode` stays as committed, `mode.pending` and the
 candidate are deleted, `prev` is deleted, the journal is cleared, `result=<error>, restored=prev,
-recovery=verified`, and the lock is released.
+recovery=verified`, and the lock is released. Here `recovery=verified` means R1's own check (step
+12's probe) passed; "stock verified" is not checked and not expected, since the restored session
+owns the radio.
 
 **Deadlines (S3).**
 
@@ -537,10 +550,16 @@ recovery=verified`, and the lock is released.
   - `3605` reports `recovery` alongside `result`. The UI shows "restoring the hotspot…" while it is
     `pending`.
 - **Outage ceiling, for recoveries that verify:** the total deadline (285 s, or 410 s when switching
-  networks while repeating), plus up to three `reconcile` passes (3 × 60 s) if verification only
-  succeeds through the vendor guard and `heal.sh`. **A recovery that ends `failed` has no ceiling**
-  (see Known Gaps for the ways back). A typical failure, such as a wrong password at step 7, costs under a
-  minute.
+  networks while repeating), plus the `reconcile` passes if verification only succeeds through the
+  vendor guard and `heal.sh`. That extra time is **approximate, not a guarantee**: there are up to
+  three counted passes, each started on a 60 s supervision tick (`heal.sh`), and each can take up to
+  10 s of lock wait, up to 60 s finishing the listed actions (R2a 15 + R2b 30 + `rmmod` 15) and up to
+  33 s of verification (broadcast 3 + R3 30). A pass that can't get the radio lock within 10 s exits
+  `busy`, isn't counted, and is retried on the next tick; a tick is skipped while the previous pass is
+  still alive. So expect roughly 3 × 60–105 s, longer under lock contention. In practice the vendor
+  guard brings the hotspot back within about 20 s and the first pass verifies. **A recovery that
+  ends `failed` has no ceiling** (see Known Gaps for the ways back). A typical failure, such as a
+  wrong password at step 7, costs under a minute.
 
 | # | Step | Deadline | Undo |
 |---|------|----------|------|
@@ -816,15 +835,24 @@ In order, under the lock:
    The committed `mode` and `network` now hold, and step 8's resume path brings the session up if
    none is running. `result=ok, committed_after_interrupt`.
 4. If `run/repeater/recovery` exists:
-   - First finish the unfinished actions it lists (for example a LAN move back, or a failed
-     `rmmod`). The flag is already gone, because R2c is reserved.
+   - First remove the flag (normally already gone, because R2c removes it first), then finish the
+     unfinished actions the file lists (for example a LAN move back, or a failed `rmmod`).
    - Then check **stock verified** (tether **and** UI), repeating the broadcast if needed.
-   - If verified: `recovery=verified`, and delete the file.
-   - Otherwise count the attempt in the file and keep it for the next pass.
-   - After the third failed pass: `recovery=failed`. Delete the file and fall through to steps 6–7,
+   - If verified: `recovery=verified`, and delete the file. This pass goes on through steps 5–8,
+     and step 8 may resume the saved mode from the verified stock hotspot.
+   - Otherwise count the attempt in the file, keep it for the next pass, and **end this pass**
+     (steps 5–8 don't run, so nothing resumes while recovery is pending).
+   - After the third failed pass: `recovery=failed`. Delete the file, write
+     `run/repeater/recovery.failed` (holding the current boot id), and fall through to steps 6–7,
      which hand the radio back to the vendor app completely (Decision 12). **In this pass, step 7's
-     `stop` does not write a new `recovery` file**: it logs the outcome and leaves the rest to the
-     vendor guard, so the cycle can't repeat forever. A later user action or boot starts fresh.
+     `stop` neither writes a new `recovery` file nor overwrites `result`**: it logs its outcome and
+     leaves the rest to the vendor guard, so the cycle can't repeat forever and `3605` keeps
+     reporting the failure. **The pass ends after step 7: no resume.** While `recovery.failed` is
+     from the current boot, the resume path (step 8, `ensure`'s back-off) does nothing, and `3605`
+     reports `resume_blocked=recovery_failed`. It is cleared by a **user action** (`3602`, `3603`,
+     `3604`, including re-selecting the current mode, which the UI offers as "Try again"; `start`,
+     `stop`, or the installer's `resume`), by a successful commit, or by a **reboot** (a different
+     boot id); after that, resume works as usual.
 5. If the journal is not empty: an interrupted transition (crashed before its commit point).
    - First make `lan` match `br0`'s actual address and rebind the sidecar ("Interrupted move").
    - Then recover as a failed transaction would: R1 only if `prev` exists **and** the client-mode
@@ -833,6 +861,8 @@ In order, under the lock:
      budget and the same `recovery` file handling.
    - Drop `mode.pending` and the candidate, and set the block to match the committed `mode`.
    - Set `result=interrupted`.
+   - If that recovery left `recovery=pending`, steps 6–7 still run but **the pass ends without the
+     resume path**; the next passes handle the `recovery` file as in step 4.
 6. If `repeater.on` exists but nothing of ours is running (for example after a reboot): remove the
    flag so the vendor guard works again.
 7. If the flag is absent but our processes, rules or interfaces exist: `stop`.
@@ -840,8 +870,11 @@ In order, under the lock:
    `repeater.sh resume` reaches after an upgrade, once steps 1–7 have run. It applies when:
    - the committed `mode` is `wifi` or `wifi_backup`,
    - no session is running,
-   - the journal is empty, and
-   - there is no hold.
+   - the journal is empty,
+   - there is no hold,
+   - this pass didn't end early (steps 4 and 5 above), and
+   - no `recovery` file exists and no `recovery.failed` from the current boot (the same check guards
+     `ensure`'s back-off retries).
 
    It waits up to **60 s** for the stock hotspot (the handoff state), then runs `start` with the
    committed `network`. If the hotspot doesn't come up in time, it sets
@@ -877,6 +910,8 @@ is bound to `<lan>.1`, normally 192.168.100.1.
     show why a switch was rolled back, and how it was recovered (`restored=prev` or `restored=stock`)
   - `recovery`: `verified`, `pending` (the vendor guard or `heal.sh` is still finishing the recovery)
     or `failed`
+  - `resume_blocked`: `recovery_pending`, `recovery_failed` (no automatic resume until a user action
+    or reboot), or empty
   - `hold`: true while an upgrade is in progress
   - the last rule-guard repair (chain, last seen, repaired), if any
   - the last watchdog event
@@ -1041,9 +1076,14 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   patched vendor app; one without them doesn't. Support has to ask which path ran; the install log
   says so. Revisit if keeping the vendor app stock matters more to most users.
 - **Hotspot downtime during a failed switch** can last up to the total deadline: 285 s from the stock
-  hotspot, or 410 s (about 7 minutes) when switching networks while repeating. Add up to 3 × 60 s if
-  verification only succeeds through the vendor guard and `heal.sh`. Typical failures cost under a
-  minute.
+  hotspot, or 410 s (about 7 minutes) when switching networks while repeating. If verification only
+  succeeds through the vendor guard and `heal.sh`, add the `reconcile` passes: roughly 3 × 60–105 s,
+  approximate and not a guarantee (lock waits and skipped ticks can stretch it; see "Deadlines").
+  Typical failures cost under a minute.
+- **After `recovery=failed` the repeater stays off until a user action or a reboot** (S3). The saved
+  mode is kept, but neither `reconcile` nor the watchdog resumes it on its own, so a hotspot that
+  comes back late isn't taken over again and the failure stays visible. The UI's "Try again"
+  (re-selecting the current mode) lifts the block.
 - **A recovery that ends `failed` has no guaranteed return time** (S3). By then the flag is gone and
   the radio belongs to the vendor app, whose guard keeps retrying on its own, but nothing bounds when
   the hotspot and UI come back. The user's ways back are: reboot the device (power button, or unplug
@@ -1091,7 +1131,7 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
   example `code=wrong_password step=7 restored=prev recovery=verified`). The UI turns it into sentences.
 - **Recovery skips the radio when it was never touched:** a failure at steps 2–3 only undoes the rules; it
   sends no broadcast that would restart the stock hotspot. `stop` and the R2 path are otherwise as specified.
-  R2c deletes the flag outside the slice's timeout, so the delete always happens.
+  R2c deletes the flag first, outside any timeout, so the delete always happens.
 - **Renewals:** any renewed lease that *changed* (not only an overlapping one) goes to `lease.pending` and
   through the renewal transaction, so table 100 and the `dnsmasq` upstreams are always rebuilt from it.
 - **3601 while the repeater is off** answers "not available" (allowed by the spec). The UI then offers manual
@@ -1127,6 +1167,12 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
 - **Additions:** `repeater.sh scan`, `handoff-check` and `block-sync` commands; a 256 KB rotation for
   `run/repeater.log`; a `--no-repeater` installer flag; test-only hooks (`REPEATER_CRASH_AT` crash points;
   `NUI_TEST_ROOT` in the CGI, which httpd can't set because request headers only reach `HTTP_*` variables).
+- **Follow-ups to PR #1's round-5 review (S3, S5, S10)**, made on this branch after the first finish:
+  - **S3:** pending and failed `reconcile` passes end without the resume path; `recovery.failed` (boot id)
+    blocks automatic resume until a user action or reboot, and `3605` reports `resume_blocked`; the
+    terminal pass no longer overwrites the failed `result`; R2c (and `reconcile` step 4) remove the flag
+    first; R1's verification is its own probe, not "stock verified"; the extra `reconcile` time is
+    stated as approximate.
 - **Not done:** step 13's "run `heal.sh` if the vendor service was restarted". No transaction restarts the
   vendor service, so it never applies. Hotspot settings changes while repeating remain a Known Gap.
 

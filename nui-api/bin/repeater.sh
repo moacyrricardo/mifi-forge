@@ -499,24 +499,28 @@ stage() {
   esac
 }
 run_stage() { bb timeout "$1" $SH_CMD "$SELF" __stage "$2" 8>&- 9>&-; }
-# r2 [todo...]: the stock fallback. R2c is reserved: the flag delete always happens.
+# r2 [todo...]: the stock fallback. R2c is reserved, and its FIRST action is the flag delete (a file
+# delete, outside any timeout), so the radio is the vendor's even if rmmod then eats the whole slice.
 r2() {
   todo=""
   run_stage "$B_R2A" R2a || todo="$todo r2a"
   run_stage "$B_R2B" R2b || todo="$todo r2b"
-  t0=$(now)
+  del "$FLAG"                                   # R2c, first: always completes
   run_stage $((B_R2C - 3)) rmmod || todo="$todo rmmod"
-  del "$FLAG"                                   # a file delete: always completes
   run_stage 3 bcast
   has_if wlan1 || rules del boundary            # only once wlan1 is gone does the boundary come down
   echo "$todo"
 }
-# r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile
+# r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile. In
+# reconcile's terminal pass (NO_RECOVERY_FILE=1) no new recovery file is written and the outcome is
+# "failed", so a later write can never turn a failed recovery back into "pending".
 r3() {
   if wait_for "$B_R3" stock_verified; then
     del "$ST/recovery"; echo verified
+  elif [ "${NO_RECOVERY_FILE:-0}" = 1 ]; then
+    echo failed
   else
-    [ "${NO_RECOVERY_FILE:-0}" = 1 ] || wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"
+    wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"
     echo pending
   fi
 }
@@ -555,7 +559,7 @@ commit_roll() {
   wr "$ST/mode" "$cm"; [ -n "$cn" ] && wr "$ST/network" "$cn"; crash_point roll2
   block_for_mode "$cm"; crash_point roll3
   del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND"; crash_point roll4
-  : > "$ST/journal"; del "$ST/commit" "$ST/backoff"
+  : > "$ST/journal"; del "$ST/commit" "$ST/backoff" "$ST/recovery.failed"
 }
 commit() {
   crash_point commit_before
@@ -569,7 +573,7 @@ commit() {
 # ---------------------------------------------------------------- the start transaction (lock held)
 txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
   T0=$(now)
-  [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_body nores
+  [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_first
   if stock_handoff; then TXN_FROM=stock; FWD=$B_FWD_STOCK
   elif own_state; then TXN_FROM=own; FWD=$B_FWD_OWN
   else
@@ -600,6 +604,8 @@ stop_body() {
   todo=$(r2)
   rec=$(r3 stopped "$todo")
   : > "$ST/journal"
+  # In reconcile's terminal (recovery=failed) pass the failure stays the reported result.
+  if [ "${FAILED_PASS:-0}" = 1 ]; then log "stop after recovery=failed: $rec"; return 0; fi
   result "${STOP_RESULT:-stopped}" "recovery=$rec"
 }
 
@@ -607,12 +613,17 @@ reset_guard() {
   log "reset: /data/mificonfig.json is gone (reset button): back to stock, saved Wi-Fi deleted"
   NO_RECOVERY_FILE=1 STOP_RESULT=reset stop_body
   rules del nocell; rules del session; rules del boundary
-  del "$ST/mode" "$ST/network" "$ST/mode.pending" "$ST/backoff" "$SAVED" "$CAND" "$ST/prev" "$ST/commit" "$ST/recovery"
+  del "$ST/mode" "$ST/network" "$ST/mode.pending" "$ST/backoff" "$SAVED" "$CAND" "$ST/prev" "$ST/commit" "$ST/recovery" "$ST/recovery.failed"
   result reset
 }
 
 # ---------------------------------------------------------------- reconcile (lock held)
+# Recovery and resume are kept apart (S3): a pass that leaves recovery pending, or that ends it as
+# failed, ENDS without the resume path. Resume is allowed again only once recovery is verified (in
+# that same pass, from a verified stock hotspot), or after recovery=failed, only after a user action
+# (3602/3603/3604, start/stop/resume) or a reboot: run/repeater/recovery.failed holds the boot id.
 reconcile_body() {
+  END_PASS=0; FAILED_PASS=0
   [ -f "$MIFICONFIG" ] || { reset_guard; return 0; }
   hold_token >/dev/null && { log "reconcile: upgrade hold present, nothing to do"; return 0; }
   lan_sync
@@ -620,10 +631,10 @@ reconcile_body() {
   if [ -f "$ST/recovery" ]; then
     todo=$(bb sed -n 's/^todo=//p' "$ST/recovery"); att=$(bb sed -n 's/^attempts=//p' "$ST/recovery")
     left=""
+    del "$FLAG"                                   # first, as in R2c
     for a in $todo; do
       case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
     done
-    del "$FLAG"
     stock_verified || { run_stage 3 bcast; wait_for "$B_R3" stock_verified; }
     if stock_verified; then
       del "$ST/recovery"; [ -z "$left" ] && rules del boundary
@@ -633,9 +644,12 @@ reconcile_body() {
       att=$(( ${att:-0} + 1 ))
       if [ "$att" -ge 3 ]; then
         del "$ST/recovery"; bb sed -i 's/recovery=pending/recovery=failed/' "$ST/result" 2>/dev/null
-        log "recovery failed after 3 passes: handing the radio back to the vendor app"; NO_RECOVERY_FILE=1
+        wr "$ST/recovery.failed" "$(rd "$BOOTID")"
+        log "recovery failed after 3 passes: handing the radio back to the vendor app; no resume until a user action or reboot"
+        NO_RECOVERY_FILE=1; FAILED_PASS=1; END_PASS=1
       else
-        wr "$ST/recovery" "recovery=pending" "attempts=$att" "todo=$left"; return 0
+        wr "$ST/recovery" "recovery=pending" "attempts=$att" "todo=$left"
+        log "reconcile: recovery still pending (pass $att of 3): pass ends, no resume"; return 0
       fi
     fi
   fi
@@ -644,6 +658,7 @@ reconcile_body() {
     TXN_FROM=stock; [ -f "$ST/prev" ] && client_driver && has_if wlan1 && TXN_FROM=own; export TXN_FROM
     recover interrupted reconcile
     : > "$ST/journal"
+    [ -f "$ST/recovery" ] && { END_PASS=1; log "reconcile: recovery pending after the interrupted transition: no resume in this pass"; }
   fi
   if [ -f "$FLAG" ] && ! session_running && ! our_wpa && ! our_hostapd; then
     log "reconcile: flag without a session: removing it"; del "$FLAG"
@@ -654,14 +669,26 @@ reconcile_body() {
   [ "${NO_RECOVERY_FILE:-0}" = 1 ] && [ ! -f "$FLAG" ] && run_stage 3 bcast
   block_for_mode "$(mode)"
   [ "$1" = nores ] && return 0
+  [ "$END_PASS" = 1 ] && return 0
   resume_path
 }
+# reconcile_first: a transaction's own reconcile (no resume); its terminal-pass settings don't leak
+reconcile_first() { reconcile_body nores; NO_RECOVERY_FILE=0; FAILED_PASS=0; END_PASS=0; }
+# resume_blocked: true while recovery is pending, or after recovery=failed in this boot
+resume_blocked() {
+  [ -f "$ST/recovery" ] && return 0
+  [ -f "$ST/recovery.failed" ] || return 1
+  [ "$(rd "$ST/recovery.failed")" = "$(rd "$BOOTID")" ] && return 0
+  del "$ST/recovery.failed"; return 1               # from an earlier boot: a reboot starts fresh
+}
+user_action() { del "$ST/recovery.failed"; }       # an explicit user request may resume again
 resume_path() {
   m=$(mode); n=$(rd "$ST/network")
   case "$m" in wifi|wifi_backup) ;; *) return 0 ;; esac
   session_running && return 0
   [ -s "$ST/journal" ] && return 0
   hold_token >/dev/null && return 0
+  if resume_blocked; then log "resume: not now (recovery pending, or failed in this boot: waiting for a user action or reboot)"; return 0; fi
   [ -n "$n" ] && join_conf_for "$n" "$ST/join.conf" || { result no_saved_network; return 1; }
   if ! wait_for "$HANDOFF_WAIT" stock_handoff; then result resume_no_handoff; backoff_next; return 1; fi
   REQ_MODE=$m TXN_CONF="$ST/join.conf" TXN_NET=$n txn || { backoff_next; return 1; }
@@ -693,6 +720,7 @@ request_body() { # runs under the lock: steps 2-4 of acceptance, then the backgr
       [ "$rm_" = - ] && { rm_=$(mode); [ "$rm_" = 4g ] && rm_=wifi_backup; }
       case "$rm_" in wifi|wifi_backup) ;; *) echo error:bad_mode; return 0 ;; esac
       mkprofile "$CAND" "$hid" "$ssid" <&3 || { del "$CAND"; echo error:bad_network; return 0; }
+      user_action
       wr "$ST/mode.pending" "$rm_"
       if [ "$rm_" = wifi ]; then rules add nocell; group_ok nocell || { del "$CAND" "$ST/mode.pending"; block_for_mode; echo error:nocell_unavailable; return 0; }; fi
       echo switching
@@ -700,6 +728,7 @@ request_body() { # runs under the lock: steps 2-4 of acceptance, then the backgr
     mode)
       rm_=$1; cur=$(mode)
       case "$rm_" in 4g|wifi|wifi_backup) ;; *) echo error:bad_mode; return 0 ;; esac
+      user_action                                  # re-selecting the mode after recovery=failed allows resume again
       [ "$rm_" = "$cur" ] && ! [ -f "$ST/mode.pending" ] && { echo done; return 0; }
       n=$(rd "$ST/network")
       if [ "$rm_" != 4g ] && [ -z "$n" ]; then echo error:no_network; return 0; fi
@@ -708,7 +737,7 @@ request_body() { # runs under the lock: steps 2-4 of acceptance, then the backgr
       echo switching
       ( "$BB" setsid $SH_CMD "$SELF" __bg mode "$rm_" </dev/null >/dev/null 2>&1 3<&- & ) ;;
     forget)
-      hx=$(hexof "$1"); n=$(rd "$ST/network")
+      user_action; hx=$(hexof "$1"); n=$(rd "$ST/network")
       if [ "$hx" = "$n" ] && { [ "$(mode)" != 4g ] || session_running; }; then
         wr "$ST/mode.pending" 4g; echo switching
         ( "$BB" setsid $SH_CMD "$SELF" __bg forget "$hx" </dev/null >/dev/null 2>&1 3<&- & )
@@ -725,7 +754,7 @@ bg_body() { # background continuation; the radio lock is the inherited fd 9
     start) REQ_MODE=$1 TXN_CONF=$2 TXN_NET=$3 txn ;;
     mode)
       rm_=$1
-      [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_body nores
+      [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_first
       if [ "$rm_" = 4g ]; then
         session_running || ours_present && STOP_RESULT=ok stop_body
         rules del nocell; wr "$ST/mode" 4g; del "$ST/mode.pending" "$ST/backoff"; result ok mode=4g
@@ -806,6 +835,7 @@ ensure_tick() { # one pass; returns 1 when the loop should end
   if [ -f "$RUN/scan.last" ] && [ $(( $(now) - $(bb stat -c %Y "$RUN/scan.last" 2>/dev/null || echo 0) )) -lt 600 ] 2>/dev/null; then
     bb grep -q "^$(rd "$ST/network")	" "$RUN/scan.last" || { log "back-off: network not in the last scan"; backoff_next; return 0; }
   fi
+  resume_blocked && return 0                       # no log spam every 5 s; resume_path logs it once per pass
   with_lock -n resume_path
   return 0
 }
@@ -883,6 +913,8 @@ status_body() {
   echo "result=$(rd "$ST/result")"
   if [ -f "$ST/recovery" ]; then echo "recovery=pending"; else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
   if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
+  if [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
+  elif resume_blocked; then echo "resume_blocked=recovery_failed"; else echo "resume_blocked="; fi
   echo "guard_last=$(rd "$RUN/guard.last")"
   echo "watchdog_last=$(rd "$RUN/watchdog.last")"
   echo "clients=$(bb awk '$6=="br0" && $3=="0x2"' "$ARP" 2>/dev/null | bb wc -l)"
@@ -898,12 +930,15 @@ handoff_body() { # install.sh's pre-package check, under the radio lock: nothing
   echo ok
 }
 sh_start_wrap() { # start <mode> <network>: the committed network, from the saved profiles
+  user_action
   [ -n "$2" ] && join_conf_for "$2" "$ST/join.conf" || { result no_saved_network; return 1; }
   REQ_MODE=$1 TXN_CONF="$ST/join.conf" TXN_NET=$2 txn
 }
+sh_stop_wrap() { user_action; stop_body; }
 sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (which ends in the resume path)
   t=$(hold_token 2>/dev/null); [ -n "$t" ] && [ "$t" != "$1" ] && { echo busy_upgrade; return 76; }
   del "$ST/hold"; log "upgrade hold removed: resuming"
+  user_action                                       # the user re-ran the installer
   reconcile_body
 }
 
@@ -939,7 +974,7 @@ case "$cmd" in
     case "$cmd" in
       start) n=$(rd "$ST/network"); m=$(mode); [ "$m" = 4g ] && m=wifi_backup
              with_lock "$DL_LOCK" sh_start_wrap "$m" "$n" ;;
-      stop) with_lock "$DL_LOCK" stop_body ;;
+      stop) with_lock "$DL_LOCK" sh_stop_wrap ;;
       resume) with_lock "$HOLD_WAIT" sh_resume_wrap "$tok" ;;
     esac
     rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;

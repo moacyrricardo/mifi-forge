@@ -464,6 +464,77 @@ t_bad_input_rejected() {
   eq "$(rep request mode wifi)" error:no_network "Wi-Fi mode without a network"
 }
 
+t_failed_recovery_does_not_resume() {
+  # S3: the terminal (recovery=failed) pass must not take the resume path, nor overwrite the failure.
+  connect_home
+  rm "$W/ui_ok"                                    # tethered, but the UI never answers: never "stock verified"
+  rep stop >/dev/null
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  rep reconcile >/dev/null; no session_up          # pending passes end without resuming
+  rep reconcile >/dev/null; no session_up
+  rep reconcile >/dev/null                         # third failed pass: recovery=failed
+  no session_up
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "recovery=failed"
+  hasnt "$NUI/run/repeater/result" "resume_no_handoff"
+  ok [ -f "$NUI/run/repeater/recovery.failed" ]
+  eq "$(rep status | sed -n 's/^resume_blocked=//p')" recovery_failed "3605 resume_blocked"
+  # the UI is back, but in this boot neither reconcile nor the watchdog resumes on their own
+  touch "$W/ui_ok"
+  rep reconcile >/dev/null; no session_up
+  rep ensure --once; wait_idle; no session_up
+  has "$NUI/run/repeater/result" "recovery=failed"
+  # a reboot (new boot id) starts fresh: the saved mode resumes
+  echo test-boot-2 > "$W/boot_id"
+  rep reconcile >/dev/null
+  ok session_up
+  ok [ ! -f "$NUI/run/repeater/recovery.failed" ]
+}
+
+t_failed_recovery_user_action_allows_resume() {
+  connect_home
+  rm "$W/ui_ok"; rep stop >/dev/null
+  rep reconcile >/dev/null; rep reconcile >/dev/null; rep reconcile >/dev/null
+  ok [ -f "$NUI/run/repeater/recovery.failed" ]
+  touch "$W/ui_ok"
+  eq "$(rep request mode wifi_backup)" done "re-selecting the mode"
+  ok [ ! -f "$NUI/run/repeater/recovery.failed" ]  # the user's request lifts the block ...
+  rep reconcile >/dev/null
+  ok session_up                                    # ... and the next pass resumes
+}
+
+t_pending_after_interrupted_transition_does_not_resume() {
+  # S3: step 5 (interrupted transition) leaves recovery pending: no resume in that same pass
+  connect_home
+  rep stop >/dev/null; ok stock_up
+  echo "step 4" > "$NUI/run/repeater/journal"      # as if a switch crashed after handing off the radio
+  rm "$W/ui_ok"
+  rep reconcile >/dev/null
+  no session_up
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "code=interrupted"
+  has "$NUI/run/repeater/result" "recovery=pending"
+  has "$NUI/run/repeater.log" "no resume in this pass"
+  eq "$(rep status | sed -n 's/^resume_blocked=//p')" recovery_pending "3605 resume_blocked"
+  rep ensure --once; no session_up                 # the watchdog leaves pending recovery to reconcile
+  touch "$W/ui_ok"
+  rep reconcile >/dev/null                         # verified: resume is allowed in that pass
+  has "$NUI/run/repeater/result" "code=ok"
+  ok session_up
+}
+
+t_r2c_removes_flag_first_even_if_rmmod_hangs() {
+  connect_home
+  touch "$W/rmmod_hang"
+  B_R2C=4; export B_R2C                            # rmmod gets 1 s of the slice and uses all of it
+  rep stop >/dev/null
+  unset B_R2C
+  ok [ ! -f "$NUI/run/repeater.on" ]
+  has "$W/calls.log" "^rmmod wlan"
+  hasnt "$W/calls.log" "rmmod with the flag still present"
+  ok stock_up                                      # the broadcast still followed, in the same slice
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -473,7 +544,9 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_recovery_fails_after_three_passes t_hotspot_security_refused t_busy_while_switching \
          t_watchdog_backup_falls_back_after_three_ladders t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
          t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
-         t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected; do
+         t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
+         t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
+         t_pending_after_interrupted_transition_does_not_resume t_r2c_removes_flag_first_even_if_rmmod_hangs; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

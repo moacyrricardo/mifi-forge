@@ -64,7 +64,14 @@
       var a = '';
       if (st.hold) a += '<div class="alert warn">' + U.icon('clock') + '<div class="grow"><b>' + esc(t('An update is being installed')) + '</b>' + esc(t('Changes are paused until it finishes.')) + '</div></div>';
       if (st.recovery === 'pending') a += '<div class="alert warn">' + U.icon('restart') + '<div class="grow"><b>' + esc(t('Restoring the hotspot…')) + '</b>' + esc(t('The last switch failed and the hotspot is coming back on its own.')) + '</div></div>';
-      if (st.recovery === 'failed') a += '<div class="alert bad">' + U.icon('alert') + '<div class="grow"><b>' + esc(t('The hotspot couldn\'t restore itself')) + '</b>' + esc(t('If Wi-Fi doesn\'t come back, restart the hotspot with its power button.')) + '</div></div>';
+      if (st.recovery === 'failed') {
+        /* After recovery=failed the repeater doesn't resume on its own until a user action or a reboot (spec 001 S3). */
+        var retry = st.resume_blocked === 'recovery_failed' && mode !== '4g';
+        a += '<div class="alert bad" id="recFailed">' + U.icon('alert') + '<div class="grow"><b>' + esc(t('The hotspot couldn\'t restore itself')) + '</b>' +
+          esc(retry ? t('Wi-Fi repeating stays off until you try again or restart the hotspot. If Wi-Fi doesn\'t come back, restart the hotspot with its power button.')
+                    : t('If Wi-Fi doesn\'t come back, restart the hotspot with its power button.')) + '</div>' +
+          (retry ? '<button class="btn sm" type="button" id="retryBtn">' + esc(t('Try again')) + '</button>' : '') + '</div>';
+      }
       if (res.code && res.code !== 'ok' && !/^lease_renewed$/.test(res.code)) {
         a += '<div class="alert ' + (res.restored ? 'warn' : 'info') + '" id="lastResult">' + U.icon(res.restored ? 'alert' : 'info') + '<div class="grow"><b>' + esc(t('Last change')) + '</b>' + esc(explain(res)) + '</div></div>';
       }
@@ -133,6 +140,10 @@
       $$('[data-mode]', body).forEach(function (o) { o.onclick = function (e) { e.preventDefault(); pickMode(o.getAttribute('data-mode')); }; });
       $$('[data-mode-go]', body).forEach(function (b) { b.onclick = function () { pickMode(b.getAttribute('data-mode-go')); }; });
       $('#scanBtn', body).onclick = startScan;
+      if ($('#retryBtn', body)) $('#retryBtn', body).onclick = function () {
+        if (switching) return;
+        accepted(API.repeater.mode(st.mode), t('Retrying: the repeater may resume within a minute'));
+      };
       if ($('#forgetBtn', body)) $('#forgetBtn', body).onclick = forget;
       if ($('#otherBtn', body)) $('#otherBtn', body).onclick = function () { joinModal({ ssid: '', security: 'wpa2', hidden: true }); };
       $$('[data-net]', body).forEach(function (r) {

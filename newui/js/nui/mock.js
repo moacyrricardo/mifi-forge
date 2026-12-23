@@ -186,7 +186,7 @@
           up_ip: act === 'wifi' ? (cur.lan === '192.168.100' ? '192.168.100.77' : cur.lan + '.57') : '', up_gateway: act === 'wifi' ? cur.lan + '.1' : '',
           up_channel: act === 'wifi' ? cur.channel : null, hotspot_channel: act === 'wifi' ? cur.channel : 11,
           lan_address: r.lan + '.1', result: r.result, recovery: r.result ? 'verified' : '', hold: false,
-          guard_last: '', watchdog_last: '', clients: 4, backoff_next: null };
+          resume_blocked: '', guard_last: '', watchdog_last: '', clients: 4, backoff_next: null };
         break;
       }
       case 3601:

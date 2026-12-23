@@ -201,6 +201,7 @@ X
   cat > "$S/rmmod" <<'X'
 #!/bin/sh
 echo "rmmod $*" >> "$W/calls.log"
+[ -f "$NUI/run/repeater.on" ] && echo "rmmod with the flag still present" >> "$W/calls.log"
 [ -f "$W/rmmod_hang" ] && sleep 60
 : > "$W/modules"; rm -f "$W/con_mode"; "$W/stubs/_ifdel" wlan0 wlan1 p2p0
 X

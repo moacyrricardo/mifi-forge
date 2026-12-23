@@ -28,3 +28,5 @@ nui-api/sms-helper/build/
 *.dex
 nui-api/sms-receiver/build/
 dist/
+nui-api/wifi-tools/.cache/
+nui-api/wifi-tools/build/

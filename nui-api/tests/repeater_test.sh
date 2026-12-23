@@ -423,6 +423,40 @@ t_handoff_check() {
   eq "$(rep handoff-check)" "stock hotspot not verified" "a tether with a dead UI is not verified"
 }
 
+t_reset_during_transaction_runs_reset_guard() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/am_block"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"
+  rm "$W/mificonfig.json"; rm -f "$W/am_block"; wait_idle
+  has "$NUI/run/repeater/result" "code=reset"
+  no chain_hooked filter nui_nocell FORWARD
+  ok [ ! -f "$NUI/run/repeater.on" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+}
+
+t_ladder_refreshes_routes_and_dns() {
+  connect_home
+  rm "$W/ping_ok"
+  add_ap HomeNet correct-horse "192.168.1.77 255.255.255.0 192.168.1.1 192.168.1.53"   # a new lease after the restart
+  ( sleep 2; touch "$W/ping_ok" ) &
+  PROBE_MISSES=1 DL_LADDER1=1; export PROBE_MISSES DL_LADDER1
+  rep ensure --once
+  unset PROBE_MISSES DL_LADDER1
+  wait_idle
+  has "$W/iprules" "^90:.*from 192.168.1.77 lookup 100"
+  hasnt "$W/iprules" "from 192.168.1.50"
+  has "$W/calls.log" "ndc tether dns set 192.168.1.53"
+  has "$NUI/run/watchdog.last" "event=recovered"
+}
+
+t_log_rotates() {
+  head -c 300000 /dev/zero | tr '\0' x > "$NUI/run/repeater.log"
+  touch "$NUI/run/repeater.on"       # an orphan flag: reconcile logs its removal
+  rep reconcile >/dev/null
+  ok [ -f "$NUI/run/repeater.log.1" ]
+  ok [ "$(stat -c %s "$NUI/run/repeater.log")" -lt 10000 ]
+}
+
 t_bad_input_rejected() {
   eq "$(printf 'short\n' | rep request join 0 wifi_backup HomeNet)" error:bad_network "password under 8 chars"
   eq "$(printf 'longenough\n' | rep request join 0 wifi_backup 012345678901234567890123456789012)" error:bad_network "SSID over 32 bytes"
@@ -438,7 +472,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_reconcile_removes_orphan_flag t_reset_button_returns_to_stock t_recovery_pending_then_verified \
          t_recovery_fails_after_three_passes t_hotspot_security_refused t_busy_while_switching \
          t_watchdog_backup_falls_back_after_three_ladders t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
-         t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_bad_input_rejected; do
+         t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
+         t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

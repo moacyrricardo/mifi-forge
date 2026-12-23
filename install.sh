@@ -176,6 +176,11 @@ preflight() {
 rollback() { # after the checkpoint: back to the last working vendor app, then verify the stock hotspot
   warn "Repeater install failed ($1). Rolling back the vendor app..."
   dev "sh $R stop${HOLD:+ --token $HOLD}" >/dev/null 2>&1 || true
+  # Same rule as before the install: no package change unless the stock handoff is verified (radio lock held).
+  if ! handoff_ok; then
+    REP_PKG="left as is: device not in stock handoff (rollback not attempted; checkpoint in webui-backup/)"
+    warn "The device isn't in a verified stock handoff: not touching the vendor app."; return 0
+  fi
   if [ "$CLASS" = upgrade ] && [ -f "$CKPT_NUI" ]; then
     adb install -r "$CKPT_NUI" >/dev/null 2>&1 && REP_PKG="rolled back to the previous patched version" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
   else

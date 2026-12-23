@@ -94,7 +94,12 @@ LAN_DEFAULT=192.168.100
 # ---------------------------------------------------------------- helpers
 bb() { "$BB" "$@"; }
 now() { bb awk '{print int($1)}' "$UPTIME"; }
-log() { [ -d "$RUN" ] && printf '%s repeater[%s]: %s\n' "$(bb date '+%F %T')" "$$" "$*" >> "$LOG" 2>/dev/null; }
+LOG_MAX=${LOG_MAX:-262144}
+log() {
+  [ -d "$RUN" ] || return 0
+  [ "$(bb stat -c %s "$LOG" 2>/dev/null || echo 0)" -gt "$LOG_MAX" ] && bb mv -f "$LOG" "$LOG.1" 2>/dev/null
+  printf '%s repeater[%s]: %s\n' "$(bb date '+%F %T')" "$$" "$*" >> "$LOG" 2>/dev/null
+}
 rd() { bb cat "$1" 2>/dev/null; }
 # wr <file> <content...>: root-only, atomic (temporary file, then rename)
 wr() { f=$1; shift; printf '%s\n' "$@" > "$f.tmp" && bb chmod 600 "$f.tmp" && bb mv -f "$f.tmp" "$f"; }
@@ -581,7 +586,11 @@ txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
     steps="2 3 4 5 6 7 8 9 10 11 12"
   fi
   for s in $steps; do
-    run_step "$s" || { recover "$(rd "$ST/fail")" "$s"; return 1; }
+    if ! run_step "$s"; then
+      e=$(rd "$ST/fail"); recover "$e" "$s"
+      [ "$e" = reset ] && reset_guard      # the reset button: recover first, then hand everything back
+      return 1
+    fi
   done
   commit
 }
@@ -750,7 +759,11 @@ ladder() { # one recovery ladder; 0 = uplink back
     log "watchdog: upstream moved to channel $(rd "$ST/channel"): restarting our hostapd"
     stop_our_hostapd; bb timeout "$DL_10" $SH_CMD "$SELF" __step 10 8>&- 9>&- || return 1
   fi
-  rules add session; probe_ok
+  # Refresh routing from the new lease (rule 90 is keyed by pref: rebuild, don't just top up) and DNS.
+  rules del session; rules add session
+  set -- $(rd "$ST/lease"); shift 4
+  [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }
+  probe_ok
 }
 ladder2_body() {
   n=$(rd "$ST/network"); join_conf_for "$n" "$ST/join.conf" || exit 1

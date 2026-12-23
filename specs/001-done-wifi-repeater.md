@@ -1,4 +1,5 @@
-Status: doing · Branch: moacyrricardo/spec-001-wifi-repeater-impl
+Status: done · Branch: moacyrricardo/spec-001-wifi-repeater-impl
+PR: #2 (stacked on #1) · Hardware acceptance checks: pending (not yet run on the device)
 
 # 001 — Wi-Fi repeater (Wi-Fi uplink) mode
 
@@ -1064,3 +1065,83 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   - behaviour across a reboot while in repeater mode
 - **Leftovers from testing on the dev unit** in `/data/local/tmp/` (binaries, logs, `sta.conf` with a
   hashed key, a world-writable patched APK). Clean them up when installing the real version.
+
+## Implementation Notes
+
+Built on `moacyrricardo/spec-001-wifi-repeater-impl` (PR #2, stacked on the spec's PR #1). **The hardware
+acceptance checks are still pending:** nothing has run on the MF800 yet. Every "Check on hardware" and
+"To verify while building" item above is open, listed as a checklist in PR #2 and to be run with the
+owner's OK. Everything below was verified on a PC: shell tests against a stubbed device, CGI tests, the
+patcher on a synthetic smali fixture, and the headless UI smoke test on mock data.
+
+### How the implementation differed from the spec
+
+- **NAT is a chain.** `-o wlan1 -j MASQUERADE` lives in `nui_rep_nat`, hooked into `nat POSTROUTING`, so the
+  rule guard checks and rebuilds it like every other chain.
+- **`nui_nocell` is two chains:** `nui_nocell` (FORWARD, `br0 → rmnet+/rmnet_data+`) and `nui_nocell_out`
+  (OUTPUT, owner match on `dnsmasq`'s uid). An owner match isn't allowed in a chain reached from FORWARD.
+  Both belong to the one `nocell` group in `rules.want` and are added and removed together. `dnsmasq`'s uid
+  is read live (`/proc/<pid>/status`), falling back to 9999 (`nobody`, from `dumps/ps.txt`). If the owner
+  rule can't be inserted (no `xt_owner`), Wi-Fi only is refused at acceptance (`nocell_unavailable`) rather
+  than choosing another blocking method.
+- **`rules.want` format:** one line per chain hook, rule, ip rule (keyed by pref) or table-100 route, grouped
+  as `boundary`, `nocell` and `session`. Every change and every guard pass is a separate process under a
+  single `busybox timeout 1`, with `rules.lock` held by the parent.
+- **`result` is machine-readable:** `code=<c> step=<n> restored=<prev|stock> recovery=<…> at=<epoch>` (for
+  example `code=wrong_password step=7 restored=prev recovery=verified`). The UI turns it into sentences.
+- **Recovery skips the radio when it was never touched:** a failure at steps 2–3 only undoes the rules; it
+  sends no broadcast that would restart the stock hotspot. `stop` and the R2 path are otherwise as specified.
+  R2c deletes the flag outside the slice's timeout, so the delete always happens.
+- **Renewals:** any renewed lease that *changed* (not only an overlapping one) goes to `lease.pending` and
+  through the renewal transaction, so table 100 and the `dnsmasq` upstreams are always rebuilt from it.
+- **3601 while the repeater is off** answers "not available" (allowed by the spec). The UI then offers manual
+  entry ("Hidden network…"). Scanning from the stock AP-mode driver or a short-lived `wlan1` is deferred until
+  it can be tried on hardware.
+- **`repeater_installed`** = `bin/repeater.sh` present and the vendor package is a `/data/app` update at
+  versionCode ≥ 1000. Android accepts an update to a `/system` app only with the system copy's signer (the
+  AOSP platform test key), so that proves the signer without parsing certificates on the device.
+- **Hotspot settings** come from `/data/mificonfig.json` (`WIFIssid`, `WIFIpassword`, `WIFIencrypt`,
+  `WIFIssidhidden`, `DHCPrangeLow/High`, named after the `MifiConfiguration` fields). `nui-hostapd.conf`
+  writes the SSID as `ssid2=<hex>`. SSIDs travel as hex everywhere (saved profiles, `network`, `prev`),
+  so no SSID is ever quoted into a config file or a shell.
+- **The radio lock and children:** every child the script starts closes fds 8 and 9 (`rules.lock` and the
+  radio lock). Otherwise a daemon started inside a transaction (`hostapd`, `wpa_supplicant`, `udhcpc`,
+  `httpd`) would inherit the lock and hold it forever. The CGI's background continuation is double-forked,
+  and started with `"$BB" setsid` rather than through a shell function, so neither the CGI nor its shell
+  waits for it. Without this, ash kept saved copies of the CGI's stdout open until the switch ended.
+- **Supervision:** `heal.sh` calls `bin/repeater-supervise.sh` once at start and as the first action of
+  every 60 s pass of its existing background loop, ahead of the SMS import. It only checks pid files and
+  starts setsid children: the guard's respawn loop, `reconcile` (at boot, or while `recovery`/`commit`
+  exist) and `ensure`. `ensure` is one long-lived 5 s probe loop that exits by itself in 4G-only mode.
+  Mode mismatches found by the post-heal check go to `run/nui-api.log`.
+- **Sidecar bind** is shared code, `bin/sidecar-bind.sh`, used by both `heal.sh` and the LAN move.
+- **`install.sh`** classifies the vendor app before anything else. On an upgrade it takes the hold and stops
+  the repeater before the base copy. `repeater.sh handoff-check` (new) verifies the stock handoff under the
+  radio lock before `pm install` and before a rollback. The four Wi-Fi binaries come from the release, else
+  from a local `wifi-tools/build.sh`. On a fresh install that ends without the patched app, the repeater
+  scripts are removed from the device so no guard loop runs for nothing. The release pipeline for those
+  binaries (GitHub assets + `SHA256SUMS`) is not part of this branch.
+- **UI:** "Internet source" is in the side nav and the More sheet, not the phone tab bar (open UI question 1
+  left open). Joining from "4G only" selects "Wi-Fi, 4G backup", as the mockup does (open question 2). The
+  page and the Overview source strip appear only when 3605 reports `repeater_installed`.
+- **Additions:** `repeater.sh scan`, `handoff-check` and `block-sync` commands; a 256 KB rotation for
+  `run/repeater.log`; a `--no-repeater` installer flag; test-only hooks (`REPEATER_CRASH_AT` crash points;
+  `NUI_TEST_ROOT` in the CGI, which httpd can't set because request headers only reach `HTTP_*` variables).
+- **Not done:** step 13's "run `heal.sh` if the vendor service was restarted". No transaction restarts the
+  vendor service, so it never applies. Hotspot settings changes while repeating remain a Known Gap.
+
+### Risks to settle on hardware
+
+- One guard pass (about 15 `iptables -C` calls) must fit in its 1 s critical section. If the device is slower,
+  split the pass into one critical section per chain.
+- The spec's "to verify while building" items are all unverified: `xt_owner`, `dnsmasq`'s uid, `ndc tether`
+  re-ranging DHCP, the vendor rewriting `mificonfig.json`, `netd` flushing `mangle`/`filter`, and `hostapd`
+  accepting `ssid2=`.
+
+### Change division
+
+No `CONTRIBUTING.md`, so the global conventions apply: the status flip came first, then one concern per
+commit (tools build → patcher → engine → sidecar → `heal.sh` → `install.sh` → `uninstall.sh` → `api.js` →
+UI → test runner → eval fixes), each pushed as written, with tests landing next to the code they cover.
+The whole change is one PR stacked on the spec PR. There is no separate pre-PR: the only enabling change
+(`api.js` host/fallback) is its own commit before the UI commit.

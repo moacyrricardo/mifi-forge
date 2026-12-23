@@ -4,4 +4,4 @@ Earlier work was committed as `spec-000` (no spec file); numbered specs start at
 
 | #   | Status | Title / slug  | Branch | Issue | Notes |
 |-----|--------|---------------|--------|-------|-------|
-| 001 | doing  | wifi-repeater | moacyrricardo/spec-001-wifi-repeater-impl | —     | Proven on device 2026-12-22; watchdog required |
+| 001 | done   | wifi-repeater | moacyrricardo/spec-001-wifi-repeater-impl | —     | Built in PR #2 (stacked on #1); hardware acceptance checks pending |

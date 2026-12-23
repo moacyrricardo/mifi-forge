@@ -74,23 +74,34 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
 4. **Upstream subnet clash: move the LAN** (PR #1 review, D1·B). If the upstream network's subnet
    overlaps the hotspot LAN, the repeater moves the LAN to a free /24 and moves it back on `stop`. Every
    upstream network can be repeated, at the cost of the management address changing while the move is
-   in effect (see Implementation §3, "LAN move").
+   in effect (see Implementation §3, "LAN move"). The sidecar follows the move by rebinding to the new
+   LAN address, so it stays LAN-only (R2·D4). If no candidate /24 is free (an upstream covering
+   192.168.0.0/16), the switch is refused and rolled back with `result=no_free_subnet` (R2·D3).
 5. **Three source modes,** matching the mockup: *4G only* (today's behaviour, the repeater is off),
    *Wi-Fi only*, and *Wi-Fi with 4G backup* (the default once a network has been joined). **Wi-Fi only
    never uses cellular,** including during retries and if routing breaks; the only exception is the
-   reset button, which returns the device to stock.
+   reset button, which returns the device to stock. Whenever the repeater isn't running in *Wi-Fi
+   only* (at boot, after a failed or interrupted switch), the stock hotspot still comes up so the UI
+   stays reachable, but a cellular block owned by the saved mode (`nui_nocell`) keeps clients and
+   their DNS off cellular. Clients see "connected, no internet" until the uplink returns (R2·D1). The
+   one gap is a boot window before `heal.sh` first runs (Known Gaps).
 6. **A watchdog is required, not optional.** It is the answer to the observed uplink drop.
-7. **Switches are transactions.** Every step has a deadline and an undo. A failed switch rolls back to
-   the previous working hotspot, releases the lock, and leaves a result the UI can read after
+7. **Switches are transactions.** Every step has a deadline and an undo, and the whole transaction,
+   undo included, has one total deadline. A failed switch rolls back to the previous working state
+   (the stock hotspot, or the repeater session that was running before, when switching networks
+   while repeating), verifies it, releases the lock, and leaves a result the UI can read after
    reconnecting.
 8. **One owner of the radio at a time.** The flag file decides whether the vendor app or the repeater
-   owns the radio. It is reconciled at boot, after a reset, and after an interrupted switch.
+   owns the radio. It is reconciled at boot, after a reset, and after an interrupted switch. A live
+   lock holder is never displaced.
 9. **The upstream side is untrusted** (PR #1 review, D2·A). No new inbound connections are accepted
-   on `wlan1`. The hotspot is always WPA2/AES, and an unsupported setting is refused rather than
-   opened.
+   on `wlan1`, without exception: the boundary exists as two independent copies (`filter` and
+   `mangle`), so losing either one opens nothing (R2·D2). The hotspot is always WPA2/AES, and an
+   unsupported setting is refused rather than opened.
 10. **Install by default, skip cleanly** (D4·A). `install.sh` adds the repeater when the PC has the
     patching tools and the stock vendor app checks out; otherwise it installs the rest and says why
-    the repeater was skipped.
+    the repeater was skipped. **An upgrade keeps the working state** (R2·D5): re-running the
+    installer from a PC without the tools never removes a repeater that is already installed.
 11. **One removal path** (D3·A). `uninstall.sh` also removes the vendor-app update and every repeater
     file, and verifies stock afterwards. Removing only the repeater is a Known Gap.
 12. **Fail safe.** Any unknown state, or a factory-style reset (the button deleting
@@ -150,7 +161,32 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
   the vendor service re-extracts the stock `index.html` and `main.html`. Uninstall:
   `pm uninstall com.mifiservice.hello` (see §7).
 
-#### Install flow in `install.sh` (D4·A)
+#### Install flow in `install.sh` (D4·A, R2·D5)
+
+**Classify the device first, before changing anything on it:**
+
+- **Fresh:** the installed `com.mifiservice.hello` is the `/system` copy at `versionCode` 1.
+- **Upgrade:** the installed package is our update: AOSP-test-key signer and our `versionCode` (above 1).
+- Anything else (another update, a different signer): the repeater is skipped with a warning, as in a
+  failed preflight.
+
+**On an upgrade,** before the base install copies anything:
+
+1. `repeater.sh stop` runs, so the device is on the stock hotspot with the LAN back on
+   192.168.100.0/24. The saved `mode` and networks are **kept**.
+2. The base install runs as today. It copies over the existing stash (`install.sh:71–81`) and restarts
+   `heal.sh` (`install.sh:112–114`).
+3. The preflight below runs. **If it skips** (missing tools, for example), the installed update stays
+   in place, and the repeater keeps working with the new scripts.
+4. At the end, `reconcile` resumes the saved mode.
+
+The flag-and-broadcast interface between `repeater.sh` and the patched app (`repeater.on`,
+`com.mififorge.REPEATER` with `on`) is a **stable contract**. A newer `repeater.sh` must work with an
+older patched app, because an upgrade from a PC without the tools keeps the older patched app. Any change to
+that contract needs a new broadcast name and a check in the preflight.
+
+`repeater_installed` (§4) is derived **from the device** every time (our signer and version on the
+installed package, plus `bin/repeater.sh` present), never from what the last install run did.
 
 The base install runs exactly as today. Then a **repeater preflight** runs. Every check must pass, or
 the repeater is skipped with a message naming what is missing, and the install still succeeds:
@@ -166,12 +202,20 @@ the repeater is skipped with a message naming what is missing, and the install s
 3. The patch script's anchors all match (it already refuses otherwise).
 
 **Recovery checkpoint:** before `pm install -r`, the stock APK and its checksum are saved on the PC
-(`webui-backup/mifiservice-apk-stock/`) and the step is logged. If anything after that point fails,
-`install.sh` runs `pm uninstall com.mifiservice.hello`, restarts the vendor service, runs `heal.sh`,
-and reports that the repeater was rolled back. The base install is left in place.
+(`webui-backup/mifiservice-apk-stock/`). On an upgrade, the currently installed patched APK is also
+saved (`webui-backup/mifiservice-apk-nui/`). The step is logged. If anything after that point fails:
 
-When the repeater is skipped, the sidecar reports `repeater_installed=false` (§4) and the UI hides the
-"Internet source" page.
+1. `repeater.sh stop` runs **first**, so the flag is gone and the LAN is back on 192.168.100.0/24
+   before the vendor app changes underneath it.
+2. **Fresh install:** `pm uninstall com.mifiservice.hello`. **Upgrade:** `pm install -r` of the saved
+   previous patched APK, so the device lands on the last working version, not on stock.
+3. Restart the vendor service, run `heal.sh`, check that the stock hotspot is tethered, and report
+   what was rolled back. On an upgrade, `reconcile` then resumes the saved mode. The base install is
+   left in place.
+
+When the device has no repeater (a fresh install whose preflight skipped, or a rolled-back fresh
+install), the sidecar reports `repeater_installed=false` (§4) and the UI hides the "Internet source"
+page.
 
 ### 3. `nui-api/bin/repeater.sh` (`start` | `stop` | `ensure` | `status` | `reconcile`)
 
@@ -185,14 +229,25 @@ When the repeater is skipped, the sidecar reports `repeater_installed=false` (§
   - `journal`: the steps a transition has completed, so an interrupted one can be undone
   - `result`: the outcome of the last transition (`ok`, or an error code plus the failed step and a
     time), which 3605 reports
-  - `lan`: the LAN currently in effect (see "LAN move")
+  - `lan`: the LAN currently in effect (see "LAN move"). `heal.sh` and the sidecar CGI also read it,
+    so it is the one source of truth for the sidecar's bind address, its allowed origin and `3605`'s
+    `lan_address`. Both run as root (`heal.sh` starts `httpd`), so the 700 directory is no obstacle.
+    A missing file means 192.168.100.
+  - `prev`: when switching networks while repeating, the session being replaced (network id, mode,
+    LAN), so a failed switch can restore it (S1)
 - **Saved networks** live in `/data/local/nui/wifi/wpa_supplicant.conf` (dir 700, file 600). Each
   network holds the **hashed** PSK from `wpa_passphrase`, never the plain password. Every file here is
   created with `umask 077` and is excluded from `heal.sh`'s permission sweep (§6).
-- **One lock** `run/repeater.lock`, taken with `flock` and a timeout by `start`, `stop`, `reconcile`,
-  every sidecar action that touches the radio, **and** `ensure`. `ensure` skips its turn when the
-  lock is busy. A lock is stale when its holder's PID is gone, or when it is older than the longest
-  transition deadline (120 s).
+- **One lock** `run/repeater.lock`, taken with `flock` by `start`, `stop`, `reconcile`, every sidecar
+  action that touches the radio, **and** `ensure`. `ensure` skips its turn when the lock is busy;
+  other callers wait up to 10 s and then answer "busy".
+  - **A live holder is never displaced, and a lock is never broken because of its age.** `flock` is
+    released by the kernel when the holding process exits, so there is no stale-lock case to detect.
+  - A holder can't hang forever: every step runs under `busybox timeout`, and the transaction
+    enforces its own total deadline (see below), undoing and exiting when it is reached.
+  - **Recheck under the lock:** whoever takes the lock re-reads the flag, journal and live radio
+    before acting. A non-empty journal means the previous owner died mid-transaction, so the new
+    holder runs `reconcile` first.
 
 #### Accepted starting states
 
@@ -200,7 +255,19 @@ When the repeater is skipped, the sidecar reports `repeater_installed=false` (§
 
 - **Stock handoff:** the vendor hotspot is up (`hostapd` running from `netd`, `con_mode=1`, `wlan0`
   tethered), `repeater.on` is absent, and the journal is empty.
-- **Our own state:** the flag, journal and live radio all agree (switching networks while repeating).
+- **Our own state:** the flag, journal and live radio all agree, and a session is running (switching
+  networks while repeating). This is the **active-to-active handoff** (S1):
+  - Before anything else, the running session (network id, mode, LAN) is written to `run/repeater/prev`.
+  - Steps 4–6 are replaced by one step, **4′**: stop only the old uplink and its routing (old
+    `wpa_supplicant`, lease, table 100, NAT, our `hostapd`). The driver stays loaded in client mode,
+    `wlan0` stays `__ap`, and `wlan1` is kept. `nui_rep_in`, its `mangle` twin and `nui_nocell` stay in
+    place throughout.
+  - Steps 7–13 then run for the new network.
+  - **Undo restores the previous session, not the stock hotspot:** steps 7–12 run again with the
+    network and LAN from `prev`, and step 12's probe must pass. Only if that restore also fails does
+    the device fall back to the stock handoff, with `nui_nocell` kept in *Wi-Fi only*.
+  - `result` records both outcomes (for example `wrong_password, restored=prev`). After a restored LAN
+    move it is readable at the restored LAN's address.
 
 Anything else (for example the flag present but the driver in AP mode, or the journal incomplete)
 goes to `reconcile` first. AP conversion runs only on a `wlan0` that exists, is `managed`, and with
@@ -209,22 +276,34 @@ goes to `reconcile` first. AP conversion runs only on a `wlan0` that exists, is 
 #### `start <network-id>`: a transaction
 
 Each step records itself in the journal before it acts, has a deadline, and has an undo. On any
-failure or timeout, the completed steps are undone in reverse, the previous working hotspot is
-restored (normally the stock one: remove the flag, then `am broadcast … --ez on false`, then check
-that `wlan0` is tethered again within 30 s), `result` gets the error, and the lock is released. The
-user loses the hotspot for the length of the attempt (up to about 2 minutes), then gets it back.
+failure or timeout:
+
+1. The completed steps are undone in reverse.
+2. The previous working state is restored and verified. From the stock handoff, that means removing
+   the flag, then `am broadcast … --ez on false`, then checking that `wlan0` is tethered again within
+   30 s. From our own state, it means the `prev` session (above).
+3. `result` gets the error.
+4. The lock is released.
+
+**Deadlines (S3).** The forward steps 3–12 add up to **175 s**. The undo has its own budget of
+**90 s**, which includes the 30 s tether check, or a `prev` restore (steps 7–12 for the old network,
+capped at 90 s). With the 10 s lock wait, the **total deadline is 275 s**, enforced by the transaction
+itself. Once the total is reached, the remaining undo steps run without waiting for their checks,
+`result=timeout` is written, and the process exits, which releases the lock. The worst case is about
+4½ minutes without a hotspot on a failed attempt. A typical failure (a wrong password at step 7) costs
+under a minute.
 
 | # | Step | Deadline | Undo |
 |---|------|----------|------|
 | 1 | Verify the accepted starting state; take the lock | 10 s (lock wait) | release the lock |
 | 2 | Pre-check the upstream: the saved network exists, and the hotspot settings are supported (WPA2/AES, see "Hotspot security") | n/a | none |
-| 3 | Insert `nui_rep_in` (see "Upstream boundary") **before** `wlan1` gets any address | 5 s | remove the chain |
+| 3 | Insert `nui_rep_in` and its `mangle` twin (see "Upstream boundary") **before** `wlan1` gets any address | 5 s | remove both chains |
 | 4 | Create `repeater.on`, broadcast `on=true`, wait for `hostapd` to exit and the `wlan` module to unload | 20 s | remove the flag, broadcast `on=false` |
 | 5 | `insmod wlan.ko`, check `con_mode=0` | 15 s | `rmmod wlan` |
 | 6 | `iw dev wlan0 set type __ap`, then `iw dev wlan0 interface add wlan1 type __p2pcl` | 10 s | `iw dev wlan1 del`, `rmmod wlan` |
 | 7 | `wpa_supplicant -B -t -f <log> -iwlan1 -Dnl80211 -c<conf>` (`p2p_disabled=1`, **no `-d`**), wait for `COMPLETED`, read the channel | 30 s | `wpa_cli terminate` |
 | 8 | `busybox udhcpc -i wlan1 -s <script>`. The script only sets the address and writes `ip`, `router`, `subnet` and `dns`; it never touches the main table | 20 s | release the lease, clear the address |
-| 9 | If the upstream subnet overlaps the LAN, **move the LAN** (see "LAN move") | 30 s | move the LAN back |
+| 9 | If the upstream subnet overlaps the LAN, **move the LAN** (see "LAN move"); if no candidate is free, fail with `result=no_free_subnet` | 30 s | move the LAN back |
 | 10 | Write `/data/misc/wifi/nui-hostapd.conf` and start `/system/bin/hostapd` (see "Hotspot security"); wait for `AP-ENABLED` | 20 s | kill our `hostapd`, delete the config |
 | 11 | Routing and firewall (see "Routing"); point `dnsmasq` at the upstream DNS with `ndc tether dns set` | 10 s | remove rules, table and chains; restore the DNS servers |
 | 12 | Probe: the upstream router answers, and a DNS lookup through `dnsmasq` succeeds | 15 s | none (the steps above unwind) |
@@ -232,7 +311,8 @@ user loses the hotspot for the length of the attempt (up to about 2 minutes), th
 
 `stop` is the same transaction run as undo: it unwinds whatever the journal and the live state show,
 in reverse, then restores the stock hotspot and verifies it. It always ends with no `repeater.on`,
-an empty journal, the LAN back on 192.168.100.0/24, and `result` set.
+an empty journal, the LAN back on 192.168.100.0/24, and `result` set. **`stop` never removes
+`nui_nocell`**: only a mode change (3604) or the reset guard does (see "Routing").
 
 #### Routing
 
@@ -244,27 +324,75 @@ Table 100:
 - rules: `from <wlan1 ip>` (pref 90), `iif br0` (pref 91), and `to` each `dnsmasq` upstream server
   (pref 92+).
 
-In *Wi-Fi only* mode, `nui_rep_fwd` also has `-i br0 -o rmnet+ -j DROP` and `-i br0 -o rmnet_data+
--j DROP`, so client traffic can never reach cellular, even if the rules above are lost.
+**Cellular block for *Wi-Fi only*: `nui_nocell` (R2·D1).** This chain is owned by the saved mode, not
+by the repeater transaction:
+
+- `FORWARD -i br0 -o rmnet+ -j DROP` and `-i br0 -o rmnet_data+ -j DROP`, so client traffic can never
+  reach cellular.
+- `OUTPUT -o rmnet+ -m owner --uid-owner <dnsmasq uid> -j DROP` (and the same for `rmnet_data+`), so
+  `dnsmasq`'s own upstream lookups, which come from the device itself rather than from `br0`, can't
+  either. The tests showed those lookups follow the main table unless a rule redirects them.
+- `heal.sh` adds it on its **first pass** whenever `mode=wifi`, before `reconcile`. `ensure` and every
+  `heal.sh` loop re-apply it.
+- `stop`, undo, rollback and `reconcile` **never** remove it. Only a mode change through 3604 (to `4g`
+  or `wifi_backup`) or the reset guard does.
+- So whenever the repeater isn't running in *Wi-Fi only* (boot, a failed switch, an interrupted one),
+  the stock hotspot is up, the UI at 192.168.100.1 is reachable to change the mode, and clients get
+  no internet.
+
+*To verify while building:* that this kernel has `xt_owner` (`-m owner`), and which UID `dnsmasq`
+runs as on this firmware (`ps` while tethering). If `xt_owner` is missing, stop and ask before
+choosing another way to block the resolver.
+
+**Acceptance check on hardware:** in *Wi-Fi only* with the uplink unavailable:
+
+- a client joins and reaches the UI, and has no internet;
+- the `nui_nocell` counters and the `rmnet` interface counters show no client or resolver traffic
+  reaching cellular.
+
+Repeat after a reboot and after a failed switch (wrong password), and measure the **boot window**:
+the time from the vendor hotspot coming up to `heal.sh`'s first pass.
 
 `nui_rep_fwd` (`br0 → wlan1` ACCEPT, `wlan1 → br0` ESTABLISHED,RELATED) goes **after** `nui_acl_fwd`,
 so blocked devices stay blocked. NAT is `-t nat POSTROUTING -o wlan1 -j MASQUERADE`.
 
-#### Upstream boundary (D2·A)
+#### Upstream boundary (D2·A, R2·D2)
 
-`nui_rep_in` goes at the top of `INPUT`:
+The boundary exists as **two independent copies**, so losing either one opens nothing.
+
+**Copy 1:** `nui_rep_in` at the top of `filter INPUT`:
 
 - `-i wlan1 -m state --state ESTABLISHED,RELATED -j ACCEPT`
 - `-i wlan1 -p udp --sport 67 --dport 68 -j ACCEPT` (DHCP replies)
 - `-i wlan1 -j DROP`
 
-It goes in before `wlan1` has an address, and `ensure` re-applies it. This closes Jetty (`:::80`,
-whose `/ajax` checks no login: funcNo 2001 turns on debug mode for anyone who can reach it), the
-sidecar, and any other listener to the upstream network.
+**Copy 2:** `nui_rep_in_m` at the top of `mangle PREROUTING`:
 
-**Acceptance check on hardware:** from another host on the upstream network, probes to
-`<wlan1 ip>:80`, `:8088` and `:22345` must all fail, while the same ports still answer from a hotspot
-client.
+- `-i wlan1 -p udp --sport 67 --dport 68 -j ACCEPT`
+- `-i wlan1 -m state --state NEW -j DROP`
+
+This copy also drops new connections that try to cross from `wlan1` to hotspot clients on `br0`,
+before routing. A `DROP` in `mangle` is unconventional, so the script carries a comment saying it is
+deliberate and must not be "cleaned up".
+
+Both go in at step 3, before `wlan1` has an address. Undo removes both. `ensure` checks both on every
+pass (every 5 s while repeating) and re-adds whichever is missing. Each re-apply is logged with the
+**last time both copies were seen** and the **repair time**, so any real window is bounded by the log.
+
+Together they close Jetty (`:::80`, whose `/ajax` checks no login: funcNo 2001 turns on debug mode
+for anyone who can reach it), the sidecar, and any other listener to the upstream network.
+
+*To verify while building:* whether `netd` on 4.4 ever flushes `mangle PREROUTING`, and whether it
+flushes `filter INPUT`. Neither was observed during the tests.
+
+**Acceptance check on hardware:** from another host on the upstream network, probe `<wlan1 ip>:80`,
+`:8088` and `:22345`:
+
+1. With both copies in place: all three must fail.
+2. With the `filter` copy deleted: all three must still fail.
+3. With the `filter` copy back and the `mangle` copy deleted: all three must still fail.
+
+Throughout, the same ports must keep answering from a hotspot client.
 
 #### Hotspot security
 
@@ -288,18 +416,47 @@ hotspot is never silently opened or downgraded.
 Triggered at step 9, and by `ensure` if a renewed lease ever overlaps:
 
 1. Pick the first /24 from `192.168.101.0` to `192.168.110.0` that overlaps neither the upstream
-   subnet nor any route on the device.
+   subnet nor any route on the device. **If none is free** (for example an upstream on
+   192.168.0.0/16), step 9 fails with `result=no_free_subnet`, the transaction undoes, and the
+   previous hotspot or session comes back on its own LAN (R2·D3). No other private ranges are tried.
 2. Record the old and new LAN in `run/repeater/lan` (journalled).
 3. Re-address `br0` to `<new>.1`. Restart DHCP for the new range: `netd`'s tethering `dnsmasq` gets the
    new range through `ndc tether stop` and `ndc tether start <new>.100 <new>.200`. The vendor's
    `DHCPrangeLow` / `DHCPrangeHigh` in `mificonfig.json` are updated to match, so the vendor UI reports
    the truth.
-4. Restart the sidecar `httpd` bound to `<new>.1:8088`. Every firewall rule is interface-based (`br0`,
-   `wlan1`), so none of them hard-code the address.
-5. `3605` reports `lan_address`. The UI tells the user before the switch that the page will move to
-   `http://<new>.1/`.
+4. **Rebind the sidecar (R2·D4).** Kill our `httpd` and start it again on `<new>.1:8088`, using the
+   same code `heal.sh` uses, which reads `run/repeater/lan`. The sidecar stays LAN-only whatever the
+   firewall state. Every firewall rule is interface-based (`br0`, `wlan1`), so none of them hard-code
+   the address.
+5. `3605` reports `lan_address`.
 
-Moving back on `stop` runs the same steps in reverse. **At boot** the vendor recreates `br0` at
+Moving back (on `stop`, on undo, and on a `prev` restore with a different LAN) runs the same steps in
+reverse, including rebinding the sidecar to 192.168.100.1 (or the restored LAN).
+
+**How the browser follows the move (S7).** The new address is only known after step 8, and by then the
+hotspot has already been down since step 4. So the UI can't announce the exact address in advance.
+Instead:
+
+- **Before any switch**, the UI warns that if the new network uses the hotspot's addresses, the page
+  will move to `http://192.168.101.1/` (or the next free `192.168.10x.1`), and that reconnecting and
+  opening the device's gateway address always works.
+- **Jetty already follows:** it listens on `:::80`, so the page loads at any `br0` address.
+- **The UI uses the page's own host.** `api.js` replaces the hard-coded `DEVICE_HOST = '192.168.100.1'`
+  (`newui/js/nui/api.js:18`) with `location.hostname` for both `/ajax` and the sidecar URL (`:134`).
+  The hard-coded value stays only as the fallback for local development.
+- **No mock fallback at a moved address.** `api.js:80` switches to mock data when a call fails and the
+  page isn't at `DEVICE_HOST`. That check must treat every possible LAN address (`192.168.100.1` and
+  `192.168.101.1`–`192.168.110.1`) as the device, so a failing call there is an error, never mock
+  data.
+- **Allowed origin.** `cgi-bin/api` builds `Access-Control-Allow-Origin: http://<lan>.1` from
+  `run/repeater/lan` instead of the fixed `http://192.168.100.1` (`nui-api/cgi-bin/api:46,50`).
+- **Fresh login.** The session token is stored per origin (`sessionStorage`), so after a move the
+  user logs in again at the new address. The UI says so, rather than failing silently.
+- **After reconnecting**, the UI reads `lan_address` and `result` from `3605` at the new address. A
+  rollback (including `no_free_subnet`) leaves the LAN on 192.168.100.0/24, or on the `prev` session's
+  LAN, where `3605` answers again.
+- Because the sidecar restarts on every move and undo, in-flight requests fail. The UI retries
+  sidecar calls once after a transport error before reporting it. **At boot** the vendor recreates `br0` at
 192.168.100.1. `reconcile` therefore restores `mificonfig.json`'s range if `run/repeater/lan` says it
 was moved, before deciding whether to resume.
 
@@ -318,17 +475,18 @@ step 3 to what is observed, and keep the move and its undo journalled.
      Deadline 60 s.
   3. *Wi-Fi with 4G backup:* after 3 failed ladders (about 5 minutes), run `stop`, which falls back to
      4G, and `result=fallback_4g`. *Wi-Fi only:* keep retrying the uplink with back-off; clients stay
-     on our hotspot with no internet, and the blackhole keeps them off cellular.
+     on our hotspot with no internet; the table-100 blackhole and `nui_nocell` keep them off cellular.
 - **Back-off** for retrying the uplink: 2, 5, 10, then every 30 minutes. In backup mode a retry means a
   full `start` (it briefly drops the hotspot). It is attempted only if the network was seen in the last
   scan, and it is cancelled if the user changes the mode.
 - **Recovery is reported only after** the channel, lease, routes, DNS and `nui_rep_in` have all been
   refreshed. If the upstream changed channel, our `hostapd` is restarted on the new channel first.
-- **Re-apply** the routing, `nui_rep_in`, `nui_rep_fwd` and NAT if `netd` dropped them, and log each
-  re-apply, so the exposure window (D2·A) can be measured.
-- **Reset guard:** if `/data/mificonfig.json` has disappeared (the reset button), run `stop`, delete
-  the saved mode and networks, and let the vendor reset finish. This is the one case where *Wi-Fi
-  only* ends on the stock 4G hotspot.
+- **Re-apply** the routing, both copies of the upstream boundary, `nui_rep_fwd`, NAT and (in *Wi-Fi
+  only*) `nui_nocell` if `netd` dropped them. Log each re-apply with the last-seen-good time and the
+  repair time.
+- **Reset guard:** if `/data/mificonfig.json` has disappeared (the reset button), run `stop`, remove
+  `nui_nocell`, delete the saved mode and networks, and let the vendor reset finish. This is the one
+  case where *Wi-Fi only* ends on the stock 4G hotspot with cellular allowed.
 
 #### `reconcile` (run by `heal.sh` at boot, before the first `ensure`, and whenever the state is inconsistent)
 
@@ -337,8 +495,13 @@ step 3 to what is observed, and keep the move and its undo journalled.
    `result=interrupted`.
 3. If `repeater.on` exists but nothing of ours is running (for example after a reboot): remove the flag
    so the vendor guard works again. Then, if the saved mode is `wifi` or `wifi_backup`, wait for the
-   stock hotspot to come up (the handoff state) and run `start`.
+   stock hotspot to come up (the handoff state) and run `start`. In *Wi-Fi only*, `nui_nocell` is
+   already in place from `heal.sh`'s first pass, so the stock hotspot never carries client traffic or
+   DNS to cellular while this happens.
 4. If the flag is absent but our processes, rules or interfaces exist: `stop`.
+
+`reconcile` never removes `nui_nocell`. It also rebinds the sidecar to whatever `run/repeater/lan`
+says after its undo, normally 192.168.100.1.
 
 ### 4. Sidecar API (`nui-api`, new funcNos in the 3600 range)
 
@@ -351,7 +514,9 @@ step 3 to what is observed, and keep the move and its undo journalled.
 - `3603 forget {ssid}`.
 - `3604 mode {4g | wifi | wifi_backup}`.
 - `3605 status` returns:
-  - `repeater_installed` (false when the install skipped it; the UI then hides the page)
+  - `repeater_installed`, derived from the device on every call: our signer and version on the
+    installed vendor package, and `bin/repeater.sh` present. It is never taken from what the last
+    install run did. The UI hides the page when it is false.
   - the mode and the active source
   - the upstream SSID / signal / IP / gateway / channel
   - the hotspot channel
@@ -382,10 +547,15 @@ step 3 to what is observed, and keep the move and its undo journalled.
 - **Changes from the mockup:**
   - Show the uplink signal prominently, and warn below about −70 dBm. The tests ran at −62 to −75 dBm,
     and that range lines up with the instability.
-  - Before a switch that will move the LAN, tell the user that the page will move to the new address.
-    After reconnecting, read `lan_address` from 3605.
-  - After any switch, read `result` from 3605. On a rollback, explain why (for example "wrong password"
-    or "hotspot must use WPA2-AES").
+  - Before any switch, warn that the page may move to `192.168.10x.1` (see §3, "How the browser follows
+    the move"). After reconnecting, read `lan_address` from 3605, and ask for a fresh login at a moved
+    address.
+  - `api.js` uses the page's own host, and never falls back to mock data at a device address (§3).
+  - After any switch, read `result` from 3605. On a rollback, explain why (for example "wrong password",
+    "hotspot must use WPA2-AES", or "this network uses every address range the hotspot can move to"
+    for `no_free_subnet`), and say whether the previous network was restored.
+  - In *Wi-Fi only* without an uplink, say that clients have no internet by design, and offer the
+    mode switch.
   - Hide the "Internet source" page when `repeater_installed` is false.
 
 ### 6. `heal.sh` changes
@@ -401,7 +571,14 @@ binaries non-executable and the saved-network file world-readable. Required chan
 - `run/repeater.on` stays 644, readable by the vendor app.
 - **Post-heal check:** verify those modes and log any mismatch to the sidecar log, and never log file
   contents.
-- Call `repeater.sh reconcile` once at boot, then `repeater.sh ensure` from the existing loop.
+- **First pass at boot:** if the saved `mode` is `wifi`, add `nui_nocell` (§3, "Routing") before
+  anything else. Then call `repeater.sh reconcile` once, then `repeater.sh ensure` from the existing
+  loop. Every loop re-applies `nui_nocell` in *Wi-Fi only*.
+- **Sidecar bind follows the LAN (R2·D4):** start `httpd` on `<lan>.1:8088`, where `<lan>` comes from
+  `run/repeater/lan` (default `192.168.100`), instead of the fixed `192.168.100.1:8088`
+  (`nui-api/heal.sh:24`). The "already listening" check compares the **address and port**
+  (`<lan>.1:8088`), not only `:8088` (`heal.sh:23`). A listener on a stale address is killed and
+  restarted.
 
 **No secrets in logs anywhere:** `wpa_supplicant` and `hostapd` run without `-d` / `-dd`, since debug
 levels dump keys. Scripts never echo a password, PSK or the `wpa_passphrase` output, and generated
@@ -412,7 +589,8 @@ config files carry no comments containing them.
 Before the existing steps, while the device is still reachable:
 
 1. `repeater.sh stop`, which restores the stock hotspot and the original LAN.
-2. Remove `nui_rep_in`, `nui_rep_fwd`, the NAT rule and table-100 rules, in case `stop` couldn't run.
+2. Remove `nui_rep_in`, its `mangle` twin `nui_rep_in_m`, `nui_nocell`, `nui_rep_fwd`, the NAT rule and
+   table-100 rules, in case `stop` couldn't run.
 3. `pm uninstall com.mifiservice.hello`, **only** if the installed update is ours (AOSP-test-key signer
    and our version number). Any other update is left alone, with a warning.
 4. Delete `/data/misc/wifi/nui-hostapd.conf` and `/data/misc/wifi/nui-hostapd/`.
@@ -460,16 +638,33 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
 - **LAN move is a cross-cutting change for what may be an edge case** (D1·B). Clients lose the UI at
   the old address mid-switch, and the move adds a state to reconcile at boot and after a reset. Revisit
   if overlapping upstream networks turn out to be rare.
-- **Exposure window** (D2·A). If `netd` drops `nui_rep_in` between two `ensure` runs, `:80` is reachable
-  from the upstream network until the next run. The re-apply log measures this. Revisit if it happens
-  often.
+- **Upstreams covering all of 192.168.0.0/16 can't be repeated** (R2·D3). Every LAN candidate overlaps,
+  so the switch is refused with `no_free_subnet`. Revisit if the networks to repeat are /16 office or
+  mesh networks; trying 172.x / 10.x ranges was the rejected alternative.
+- **The sidecar restarts on every LAN move and undo** (R2·D4), so in-flight requests fail and the UI
+  retries. Revisit if moves turn out frequent (lease renewals flapping).
+- **Upstream boundary is not literally continuous** (R2·D2). One flush of either `filter` or `mangle`
+  opens nothing, but if `netd` flushed both at once, `:80` would be reachable from the upstream network
+  until the next `ensure` pass (at most 5 s while repeating). The re-apply log records last-seen-good
+  and repair times. Whether `netd` on 4.4 touches either table is unverified. Revisit if testing shows
+  both are flushed together.
+- **Boot window in *Wi-Fi only*** (R2·D1). The vendor can bring the stock hotspot up before `heal.sh`'s
+  first pass adds `nui_nocell`. During that window, clients and `dnsmasq` can reach cellular. Measure
+  it on hardware. Revisit if it turns out long, because then the promise has gaps anyway.
+- **`nui_nocell` depends on `xt_owner`** and on knowing `dnsmasq`'s UID on this firmware, both
+  unverified (R2·D1). If `xt_owner` is missing, a different way to block the resolver is needed.
+- **Patch contract across versions** (R2·D5). An upgrade from a PC without the tools keeps the older
+  patched app, so the flag-and-broadcast interface must stay compatible across patch versions. The
+  PC also keeps a second APK (the previous patched one) for upgrade rollback. Revisit if the patch has
+  to change incompatibly.
 - **Jetty is reachable over 4G**, unauthenticated, as it is today. That's an existing issue, not caused
   by this spec; binding Jetty to the LAN (the rejected D2·B) would fix both.
 - **Install results depend on the host** (D4·A). A PC with Java and `apktool` gets the repeater and a
   patched vendor app; one without them doesn't. Support has to ask which path ran; the install log
   says so. Revisit if keeping the vendor app stock matters more to most users.
-- **Hotspot downtime during a switch** can last up to about 2 minutes on a failed attempt, before the
-  rollback restores it.
+- **Hotspot downtime during a switch** can last up to the total deadline (275 s, about 4½ minutes) on a
+  failed attempt that also has a slow undo, before the rollback restores it. A typical failure, such as
+  a wrong password, costs under a minute.
 - **Switching between 4G and Wi-Fi drops hotspot clients for a few seconds.** The driver has to be
   reloaded either way.
 - **The `com.mififorge.REPEATER` broadcast is unprotected,** like the vendor's own

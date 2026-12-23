@@ -1,0 +1,942 @@
+#!/system/bin/sh
+# Wi-Fi repeater (Wi-Fi uplink) for the MF800, spec 001 §3. Runs as root.
+#
+#   repeater.sh start [--token T]          join the committed network (transaction, see below)
+#   repeater.sh stop [--token T]           back to the stock hotspot (mode and nui_nocell are kept)
+#   repeater.sh ensure [--once]            watchdog: 5 s probe loop, recovery ladder, renewal, back-off
+#   repeater.sh status                     key=value lines for the sidecar (funcNo 3605)
+#   repeater.sh reconcile                  repair any interrupted state (boot, crash, reset button)
+#   repeater.sh resume --token T           end an upgrade hold, then run all of reconcile (resume path)
+#   repeater.sh hold                       take the radio lock (up to 410 s), write an upgrade hold, print its token
+#   repeater.sh guard [--once]             rule guard: keep every chain in run/rules.want present (every 2 s)
+#   repeater.sh request join <hidden> <mode|-> <ssid>   (password on stdin)   sidecar 3602
+#   repeater.sh request mode <4g|wifi|wifi_backup>                            sidecar 3604
+#   repeater.sh request forget <ssid>                                         sidecar 3603
+#   repeater.sh block-sync                 make nui_nocell match the committed mode (heal.sh's first pass)
+#   repeater.sh handoff-check              exit 0 only in a verified stock handoff (install.sh, before any package change)
+#   repeater.sh scan                       nearby networks (3601): "ssidhex<TAB>dBm<TAB>MHz<TAB>security" per line,
+#                                          or "unavailable" while the repeater is off (the stock AP-mode driver can't scan)
+#
+# `request` prints exactly one word: switching | done | busy | busy_upgrade | error:<code>, and on
+# "switching" continues in the background holding the radio lock (inherited fd 9). The continuation is
+# double-forked so that neither the CGI nor this shell waits for it.
+#
+# Every device tool is reached through a variable (IPTABLES, IP, IW, ...) and every busybox applet
+# through "$BB", so tests/repeater_test.sh can run this script on a PC against stubs. Secrets: no
+# password, PSK or wpa_passphrase output is ever logged or echoed; wpa_supplicant/hostapd run
+# without -d. SSIDs travel as hex.
+set -f
+umask 077
+
+NUI=${NUI:-/data/local/nui}
+BB=${BB:-/system/bin/busybox}
+SH_CMD=${SH_CMD:-/system/bin/sh}
+SELF=${SELF:-$NUI/bin/repeater.sh}
+RUN=$NUI/run
+ST=$RUN/repeater
+WIFI=$NUI/wifi
+FLAG=$RUN/repeater.on
+LOCK=$RUN/repeater.lock
+RLOCK=$RUN/rules.lock
+WANT=$RUN/rules.want
+LOG=${REPEATER_LOG:-$RUN/repeater.log}
+SAVED=$WIFI/wpa_supplicant.conf
+CAND=$WIFI/candidate.conf
+MIFICONFIG=${MIFICONFIG:-/data/mificonfig.json}
+WIFIDIR=${WIFIDIR:-/data/misc/wifi}
+MODULES=${MODULES:-/proc/modules}
+CON_MODE=${CON_MODE:-/sys/module/wlan/parameters/con_mode}
+SYSNET=${SYSNET:-/sys/class/net}
+PROCFS=${PROCFS:-/proc}
+UPTIME=${UPTIME:-/proc/uptime}
+BOOTID=${BOOTID:-/proc/sys/kernel/random/boot_id}
+ARP=${ARP:-/proc/net/arp}
+WLAN_KO=${WLAN_KO:-/system/lib/modules/wlan.ko}
+DHCP_SCRIPT=${DHCP_SCRIPT:-$NUI/bin/repeater-dhcp.sh}
+SIDECAR=${SIDECAR:-$NUI/bin/sidecar-bind.sh}
+PROBE_HOST=${PROBE_HOST:-connectivitycheck.gstatic.com}
+DNSMASQ_UID_DEFAULT=${DNSMASQ_UID_DEFAULT:-9999}   # "nobody" in dumps/ps.txt; detected live when possible
+
+IPTABLES=${IPTABLES:-/system/bin/iptables}
+IP=${IP:-/system/bin/ip}
+NDC=${NDC:-/system/bin/ndc}
+AM=${AM:-/system/bin/am}
+INSMOD=${INSMOD:-/system/bin/insmod}
+RMMOD=${RMMOD:-/system/bin/rmmod}
+HOSTAPD=${HOSTAPD:-/system/bin/hostapd}
+HOSTAPD_CLI=${HOSTAPD_CLI:-/system/bin/hostapd_cli}
+DUMPSYS=${DUMPSYS:-/system/bin/dumpsys}
+IW=${IW:-$NUI/bin/iw}
+WPA_SUPPLICANT=${WPA_SUPPLICANT:-$NUI/bin/wpa_supplicant}
+WPA_CLI=${WPA_CLI:-$NUI/bin/wpa_cli}
+WPA_PASSPHRASE=${WPA_PASSPHRASE:-$NUI/bin/wpa_passphrase}
+WPA_CTRL=$RUN/wpa
+
+# Deadlines (s). Overridable for tests only; the spec values are the defaults.
+POLL=${POLL:-1}
+DL_LOCK=${DL_LOCK:-10}
+DL_2=${DL_2:-5}; DL_3=${DL_3:-5}; DL_4=${DL_4:-20}; DL_5=${DL_5:-15}; DL_6=${DL_6:-10}; DL_4P=${DL_4P:-15}
+DL_7=${DL_7:-30}; DL_8=${DL_8:-20}; DL_9=${DL_9:-30}; DL_10=${DL_10:-20}; DL_11=${DL_11:-10}; DL_12=${DL_12:-15}
+B_FWD_STOCK=${B_FWD_STOCK:-185}; B_FWD_OWN=${B_FWD_OWN:-155}
+B_R1=${B_R1:-155}; B_R1_TEAR=${B_R1_TEAR:-30}
+B_R2A=${B_R2A:-15}; B_R2B=${B_R2B:-30}; B_R2C=${B_R2C:-15}; B_R3=${B_R3:-30}
+RULES_TIMEOUT=${RULES_TIMEOUT:-1}
+GUARD_PERIOD=${GUARD_PERIOD:-2}
+HOLD_WAIT=${HOLD_WAIT:-410}
+HOLD_MAX=${HOLD_MAX:-1800}
+HANDOFF_WAIT=${HANDOFF_WAIT:-60}
+PROBE_EVERY=${PROBE_EVERY:-5}
+PROBE_MISSES=${PROBE_MISSES:-6}
+DL_LADDER1=${DL_LADDER1:-30}; DL_LADDER2=${DL_LADDER2:-60}
+BACKOFF=${BACKOFF:-"120 300 600 1800"}
+LAN_DEFAULT=192.168.100
+
+# ---------------------------------------------------------------- helpers
+bb() { "$BB" "$@"; }
+now() { bb awk '{print int($1)}' "$UPTIME"; }
+log() { [ -d "$RUN" ] && printf '%s repeater[%s]: %s\n' "$(bb date '+%F %T')" "$$" "$*" >> "$LOG" 2>/dev/null; }
+rd() { bb cat "$1" 2>/dev/null; }
+# wr <file> <content...>: root-only, atomic (temporary file, then rename)
+wr() { f=$1; shift; printf '%s\n' "$@" > "$f.tmp" && bb chmod 600 "$f.tmp" && bb mv -f "$f.tmp" "$f"; }
+del() { bb rm -f "$@"; }
+crash_point() { [ "${REPEATER_CRASH_AT:-}" = "$1" ] && { log "test crash at $1"; exit 137; }; return 0; }
+setup_dirs() {
+  bb mkdir -p "$ST" "$WIFI" "$WPA_CTRL"
+  bb chmod 755 "$NUI" "$RUN" 2>/dev/null; bb chmod 700 "$ST" "$WIFI" "$WPA_CTRL" 2>/dev/null
+}
+mode() { m=$(rd "$ST/mode"); case "$m" in wifi|wifi_backup) echo "$m" ;; *) echo 4g ;; esac; }
+lan() { l=$(rd "$ST/lan"); case "$l" in 192.168.1[0-9][0-9]) echo "$l" ;; *) echo "$LAN_DEFAULT" ;; esac; }
+proc_alive() { [ -n "$1" ] && [ -d "$PROCFS/$1" ]; }
+pid_of_file() { p=$(rd "$1"); proc_alive "$p" && echo "$p"; }
+killpidfile() { p=$(pid_of_file "$1") && bb kill "${2:-TERM}" "$p" 2>/dev/null; del "$1"; return 0; }
+cmdline() { bb tr '\0' ' ' < "$PROCFS/$1/cmdline" 2>/dev/null; }
+# result <code> [k=v ...]: the outcome of the last transition (read by 3605, kept across reconnects)
+result() { wr "$ST/result" "code=$* at=$(bb date +%s)"; log "result: $*"; }
+fail_code() { wr "$ST/fail" "$1"; log "step failed: $1"; return 1; }
+hexof() { printf '%s' "$1" | bb od -An -tx1 | bb tr -d ' \n'; }
+
+# hold: valid when present, from this boot, and younger than HOLD_MAX
+hold_token() {
+  [ -f "$ST/hold" ] || return 1
+  set -- $(rd "$ST/hold")
+  if [ "$3" != "$(rd "$BOOTID")" ] || [ $(( $(now) - ${2:-0} )) -gt "$HOLD_MAX" ] || [ $(( $(now) - ${2:-0} )) -lt 0 ]; then
+    log "upgrade hold ignored (older than $HOLD_MAX s or from an earlier boot)"; return 1
+  fi
+  echo "$1"
+}
+# held_against <token>: true (and prints busy_upgrade) when a valid hold exists and the token isn't its own
+held_against() { t=$(hold_token) || return 1; [ -n "$1" ] && [ "$1" = "$t" ] && return 1; return 0; }
+
+# ---------------------------------------------------------------- live radio state
+stock_driver() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null && [ "$(rd "$CON_MODE")" = 1 ]; }
+client_driver() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null && [ "$(rd "$CON_MODE")" = 0 ]; }
+driver_loaded() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null; }
+has_if() { [ -d "$SYSNET/$1" ]; }
+netd_hostapd() { for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || return 0; done; return 1; }
+our_hostapd() { pid_of_file "$ST/hostapd.pid" >/dev/null; }
+our_wpa() { pid_of_file "$ST/wpa.pid" >/dev/null; }
+tethered() { "$NDC" tether interface list 2>/dev/null | bb grep -qw wlan0; }
+http_ok() { bb wget -q -T 3 -O /dev/null "$1" 2>/dev/null; }
+ui_ok() { http_ok "http://$(lan).1/" && http_ok "http://$(lan).1:8088/cgi-bin/api"; }
+# "Stock verified" (§3): netd's hostapd, wlan0 tethered, Jetty AND the sidecar answering. Same everywhere.
+stock_verified() { netd_hostapd && tethered && ui_ok; }
+stock_handoff() { netd_hostapd && stock_driver && tethered && [ ! -f "$FLAG" ] && [ ! -s "$ST/journal" ]; }
+session_running() { [ -f "$FLAG" ] && our_wpa && our_hostapd && has_if wlan1 && client_driver; }
+own_state() { session_running && [ ! -s "$ST/journal" ]; }
+ours_present() { our_wpa || our_hostapd || has_if wlan1 || pid_of_file "$ST/udhcpc.pid" >/dev/null || bb grep -q '^session ' "$WANT" 2>/dev/null; }
+
+jadd() { printf '%s\n' "$*" >> "$ST/journal"; bb chmod 600 "$ST/journal"; }
+jhas() { bb grep -qx "$*" "$ST/journal" 2>/dev/null; }
+jget() { bb sed -n "s/^$1=//p" "$ST/journal" 2>/dev/null | bb tail -1; }
+
+# ---------------------------------------------------------------- IPv4 arithmetic (awk: no 32-bit shell overflow)
+# net_of <ip> <prefix> -> network address;  overlap <a/len> <b/len> -> true when the ranges intersect
+ipcalc_awk='function n(s,  a){split(s,a,".");return ((a[1]*256+a[2])*256+a[3])*256+a[4]}
+function d(x){return int(x/16777216)"."int(x/65536)%256"."int(x/256)%256"."x%256}
+function pw(k,  r){r=1;while(k-->0)r*=2;return r}
+function lo(s,  p,l){split(s,p,"/");l=(p[2]==""?32:p[2]);return n(p[1])-n(p[1])%pw(32-l)}
+function hi(s,  p,l){split(s,p,"/");l=(p[2]==""?32:p[2]);return lo(s)+pw(32-l)-1}'
+net_of() { bb awk -v s="$1/$2" "$ipcalc_awk"' BEGIN{print d(lo(s))}'; }
+overlap() { bb awk -v a="$1" -v b="$2" "$ipcalc_awk"' BEGIN{exit !(lo(a)<=hi(b) && lo(b)<=hi(a))}'; }
+mask2len() { bb awk -v m="$1" 'BEGIN{split(m,a,".");l=0;for(i=1;i<=4;i++){x=a[i]+0;while(x>0){l+=x%2;x=int(x/2)}};print l}'; }
+
+# ---------------------------------------------------------------- firewall: rules.want + rules.lock
+# rules.want lines:  <group> chain <table> <chain> <parent> <pos|after:CHAIN>
+#                    <group> rule <table> <chain> <iptables rule spec...>
+#                    <group> iprule <pref> <ip rule selector...>
+#                    <group> route <ip route spec...>          (table 100)
+# Groups: boundary (nui_rep_in + nui_rep_in_m), nocell (nui_nocell + nui_nocell_out), session.
+# Every change runs as ONE critical section under rules.lock with a single 1 s timeout, so no holder
+# keeps rules.lock longer than 1 s. Removals take the group out of rules.want before deleting it.
+dnsmasq_uid() {
+  for p in $(bb pidof dnsmasq 2>/dev/null); do u=$(bb awk '/^Uid:/{print $2}' "$PROCFS/$p/status" 2>/dev/null); [ -n "$u" ] && { echo "$u"; return; }; done
+  echo "$DNSMASQ_UID_DEFAULT"
+}
+group_lines() { # group_lines <group>: the wanted rules for a group, from the current state
+  case "$1" in
+    boundary)
+      echo "boundary chain filter nui_rep_in INPUT 1"
+      echo "boundary rule filter nui_rep_in -i wlan1 -m state --state ESTABLISHED,RELATED -j ACCEPT"
+      echo "boundary rule filter nui_rep_in -i wlan1 -p udp --sport 67 --dport 68 -j ACCEPT"
+      echo "boundary rule filter nui_rep_in -i wlan1 -j DROP"
+      # Deliberate DROP in mangle (the second, independent copy of the upstream boundary; spec
+      # R2·D2). It also stops new connections from wlan1 to hotspot clients before routing.
+      # Do NOT "clean this up".
+      echo "boundary chain mangle nui_rep_in_m PREROUTING 1"
+      echo "boundary rule mangle nui_rep_in_m -i wlan1 -p udp --sport 67 --dport 68 -j ACCEPT"
+      echo "boundary rule mangle nui_rep_in_m -i wlan1 -m state --state NEW -j DROP" ;;
+    nocell)
+      u=$(dnsmasq_uid)
+      echo "nocell chain filter nui_nocell FORWARD 1"
+      echo "nocell rule filter nui_nocell -i br0 -o rmnet+ -j DROP"
+      echo "nocell rule filter nui_nocell -i br0 -o rmnet_data+ -j DROP"
+      echo "nocell chain filter nui_nocell_out OUTPUT 1"
+      echo "nocell rule filter nui_nocell_out -o rmnet+ -m owner --uid-owner $u -j DROP"
+      echo "nocell rule filter nui_nocell_out -o rmnet_data+ -m owner --uid-owner $u -j DROP" ;;
+    session)
+      set -- $(rd "$ST/lease")   # ip prefix subnet router dns...
+      ip=$1; sub=$3; gw=$4; shift 4
+      echo "session chain filter nui_rep_fwd FORWARD after:nui_acl_fwd"
+      echo "session rule filter nui_rep_fwd -i br0 -o wlan1 -j ACCEPT"
+      echo "session rule filter nui_rep_fwd -i wlan1 -o br0 -m state --state ESTABLISHED,RELATED -j ACCEPT"
+      echo "session chain nat nui_rep_nat POSTROUTING 1"
+      echo "session rule nat nui_rep_nat -o wlan1 -j MASQUERADE"
+      echo "session route $sub dev wlan1"
+      echo "session route default via $gw dev wlan1"
+      echo "session route unreachable default metric 1000"
+      echo "session iprule 90 from $ip lookup 100"
+      echo "session iprule 91 iif br0 lookup 100"
+      n=92; for d in "$@"; do echo "session iprule $n to $d lookup 100"; n=$((n+1)); done ;;
+  esac
+}
+ipt() { t=$1; shift; "$IPTABLES" -t "$t" "$@" 2>/dev/null; }
+hook_pos() { # hook_pos <table> <parent> <pos|after:CHAIN>
+  case "$3" in
+    after:*) c=${3#after:}
+      n=$("$IPTABLES" -t "$1" -S "$2" 2>/dev/null | bb awk -v c="$c" '/^-A /{i++; if ($0 ~ ("-j " c "$")) p=i} END{print (p?p+1:1)}')
+      echo "${n:-1}" ;;
+    *) echo "$3" ;;
+  esac
+}
+chain_ok() { # chain_ok <table> <chain>: hook + every wanted rule present
+  ok=0
+  hl=$(bb awk -v t="$1" -v c="$2" '$2=="chain" && $3==t && $4==c {print $5; exit}' "$WANT")
+  [ -n "$hl" ] || return 0
+  ipt "$1" -C "$hl" -j "$2" || return 1
+  bb awk -v t="$1" -v c="$2" '$2=="rule" && $3==t && $4==c {s=""; for(i=5;i<=NF;i++) s=s" "$i; print s}' "$WANT" > "$RUN/.chk.$$"
+  while read -r r; do ipt "$1" -C "$2" $r || { del "$RUN/.chk.$$"; return 1; }; done < "$RUN/.chk.$$"
+  del "$RUN/.chk.$$"
+}
+chain_build() { # chain_build <table> <chain>: create, fill, hook LAST (a half-built chain is never hooked in)
+  set -- "$1" "$2" $(bb awk -v t="$1" -v c="$2" '$2=="chain" && $3==t && $4==c {print $5, $6; exit}' "$WANT")
+  chain_unhook "$1" "$2" "$3"
+  ipt "$1" -N "$2"; ipt "$1" -F "$2"
+  bb awk -v t="$1" -v c="$2" '$2=="rule" && $3==t && $4==c {s=""; for(i=5;i<=NF;i++) s=s" "$i; print s}' "$WANT" > "$RUN/.bld.$$"
+  while read -r r; do ipt "$1" -A "$2" $r; done < "$RUN/.bld.$$"
+  del "$RUN/.bld.$$"
+  ipt "$1" -I "$3" "$(hook_pos "$1" "$3" "$4")" -j "$2"
+}
+chain_unhook() { [ -n "$3" ] || return 0; while ipt "$1" -D "$3" -j "$2"; do :; done; }
+chain_remove() { chain_unhook "$1" "$2" "$3"; ipt "$1" -F "$2"; ipt "$1" -X "$2"; }
+iprule_ok() { "$IP" rule show 2>/dev/null | bb grep -q "^$1:"; }
+route_ok() { "$IP" route show table 100 2>/dev/null | bb grep -qF "$(echo "$*" | bb awk '{print $1, $2, $3}')"; }
+
+# Critical section body (runs as its own process under "timeout 1", with rules.lock held by the parent).
+rules_cs_body() {
+  op=$1; g=$2
+  [ -f "$WANT" ] || : > "$WANT"
+  case "$op" in
+    add)
+      bb grep -v "^$g " "$WANT" > "$WANT.tmp"; group_lines "$g" >> "$WANT.tmp"; bb chmod 600 "$WANT.tmp"; bb mv -f "$WANT.tmp" "$WANT"
+      bb awk -v g="$g" '$1==g && $2=="chain" {print $3, $4}' "$WANT" | while read -r t c; do chain_ok "$t" "$c" || chain_build "$t" "$c"; done
+      bb awk -v g="$g" '$1==g && $2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
+        iprule_ok "$pref" || "$IP" rule add $sel pref "$pref" 2>/dev/null; done
+      bb awk -v g="$g" '$1==g && $2=="route" {print}' "$WANT" | while read -r _ _ spec; do "$IP" route replace $spec table 100 2>/dev/null; done ;;
+    del)
+      bb grep "^$g " "$WANT" > "$RUN/.old.$$"
+      bb grep -v "^$g " "$WANT" > "$WANT.tmp"; bb chmod 600 "$WANT.tmp"; bb mv -f "$WANT.tmp" "$WANT"   # out of rules.want FIRST
+      bb awk '$2=="chain" {print $3, $4, $5}' "$RUN/.old.$$" | while read -r t c p; do chain_remove "$t" "$c" "$p"; done
+      bb awk '$2=="iprule" {print $3}' "$RUN/.old.$$" | while read -r pref; do while "$IP" rule del pref "$pref" 2>/dev/null; do :; done; done
+      bb awk '$2=="route" {s=""; for(i=3;i<=NF;i++) s=s" "$i; print s}' "$RUN/.old.$$" | while read -r spec; do "$IP" route del $spec table 100 2>/dev/null; done
+      del "$RUN/.old.$$" ;;
+    check)   # one rule-guard pass
+      t0=$(bb date +%s)
+      bb awk '$2=="chain" {print $1, $3, $4}' "$WANT" | while read -r g t c; do
+        if chain_ok "$t" "$c"; then printf '%s %s\n' "$c" "$t0" >> "$RUN/.seen.$$"
+        else
+          last=$(bb awk -v c="$c" '$1==c {print $2}' "$RUN/guard.seen" 2>/dev/null)
+          chain_build "$t" "$c"
+          log "guard: re-added $c (last seen ${last:-never}, repaired $(bb date +%s))"
+          wr "$RUN/guard.last" "chain=$c last_seen=${last:-0} repaired=$(bb date +%s)"
+          printf '%s %s\n' "$c" "$(bb date +%s)" >> "$RUN/.seen.$$"
+        fi
+      done
+      bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
+        iprule_ok "$pref" || { "$IP" rule add $sel pref "$pref" 2>/dev/null; log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"; }
+      done
+      bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
+        route_ok $spec || { "$IP" route replace $spec table 100 2>/dev/null; log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"; }
+      done
+      [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; } ;;
+  esac
+  return 0
+}
+# rules <add|del|check> [group]: take rules.lock (bounded wait), then one critical section under one timeout.
+rules() {
+  ( bb timeout 2 "$BB" flock 8 || { log "rules.lock busy ($1 $2)"; exit 75; }
+    bb timeout "$RULES_TIMEOUT" $SH_CMD "$SELF" __rules "$@" 8>&- 9>&-
+  ) 8>"$RLOCK"
+}
+group_ok() { # every chain, ip rule and route of a group present (iptables -C), as in the guard
+  bb awk -v g="$1" '$1==g && $2=="chain" {print $3, $4}' "$WANT" > "$RUN/.gok.$$"
+  while read -r t c; do chain_ok "$t" "$c" || { del "$RUN/.gok.$$"; return 1; }; done < "$RUN/.gok.$$"
+  del "$RUN/.gok.$$"
+  bb grep -q "^$1 chain" "$WANT"
+}
+block_for_mode() { # nui_nocell follows the committed (or given) mode
+  if [ "${1:-$(mode)}" = wifi ]; then group_ok nocell || rules add nocell; else rules del nocell; fi
+}
+
+# ---------------------------------------------------------------- profiles (wpa_supplicant format, SSID as hex)
+conf_header() { printf 'ctrl_interface=%s\np2p_disabled=1\nupdate_config=0\n' "$WPA_CTRL"; }
+# mkprofile <out> <hidden 0|1> <ssid>   (password on stdin; empty = open network)
+mkprofile() {
+  out=$1; hid=$2; ssid=$3
+  n=$(printf '%s' "$ssid" | bb wc -c); [ "$n" -ge 1 ] && [ "$n" -le 32 ] || return 2
+  IFS= read -r pw || true
+  hx=$(hexof "$ssid")
+  { conf_header; printf 'network={\n\tssid=%s\n' "$hx"
+    [ "$hid" = 1 ] && printf '\tscan_ssid=1\n'
+    if [ -z "$pw" ]; then printf '\tkey_mgmt=NONE\n'
+    else
+      n=$(printf '%s' "$pw" | bb wc -c); [ "$n" -ge 8 ] && [ "$n" -le 63 ] || return 3
+      # Only the psk= line: wpa_passphrase also prints the plain password as a comment.
+      psk=$(printf '%s\n' "$pw" | "$WPA_PASSPHRASE" "$ssid" 2>/dev/null | bb sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+      [ -n "$psk" ] || return 4
+      printf '\tkey_mgmt=WPA-PSK\n\tpsk=%s\n' "$psk"
+    fi
+    printf '}\n'; } > "$out.tmp" || return 4
+  bb chmod 600 "$out.tmp"; bb mv -f "$out.tmp" "$out"
+}
+profile_ssid() { bb sed -n 's/^[[:space:]]*ssid=\([0-9a-f]*\)$/\1/p' "$1" 2>/dev/null | bb head -1; }
+# network_block <file> <ssidhex>: one network={...} block from a saved file
+network_block() { bb awk -v s="$2" '/^network=\{/{b=$0"\n";inb=1;m=0;next} inb{b=b $0"\n"; if($0 ~ "^[ \t]*ssid=" s "$") m=1; if($0=="}"){inb=0; if(m) printf "%s", b}}' "$1" 2>/dev/null; }
+without_network() { bb awk -v s="$2" '/^network=\{/{b=$0"\n";inb=1;m=0;next} inb{b=b $0"\n"; if($0 ~ "^[ \t]*ssid=" s "$") m=1; if($0=="}"){inb=0; if(!m) printf "%s", b}; next} {print}' "$1" 2>/dev/null; }
+join_conf_for() { # join_conf_for <ssidhex> <out>: a single-network conf from the saved networks
+  { conf_header; network_block "$SAVED" "$1"; } > "$2.tmp"; bb chmod 600 "$2.tmp"; bb mv -f "$2.tmp" "$2"
+  bb grep -q '^network=' "$2"
+}
+merge_candidate() {
+  s=$(profile_ssid "$CAND"); [ -n "$s" ] || return 0
+  { conf_header; [ -f "$SAVED" ] && without_network "$SAVED" "$s" | bb sed '/^ctrl_interface=/d;/^p2p_disabled=/d;/^update_config=/d'
+    bb sed -n '/^network={/,/^}/p' "$CAND"; } > "$SAVED.tmp"
+  bb chmod 600 "$SAVED.tmp"; bb mv -f "$SAVED.tmp" "$SAVED"
+}
+
+# ---------------------------------------------------------------- hotspot settings (vendor) and our hostapd
+jsonv() { bb sed -n "s/.*\"$1\"[[:space:]]*:[[:space:]]*\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$MIFICONFIG" 2>/dev/null | bb head -1; }
+hotspot_supported() { [ "$(jsonv WIFIencrypt)" = 4 ]; }   # WPA2-CCMP only; never opened or downgraded
+write_hostapd_conf() {
+  ch=$(rd "$ST/channel"); ssid=$(jsonv WIFIssid); hid=0; [ "$(jsonv WIFIssidhidden)" = true ] && hid=1
+  psk=$(jsonv WIFIpassword | "$WPA_PASSPHRASE" "$ssid" 2>/dev/null | bb sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
+  [ -n "$ssid" ] && [ -n "$psk" ] && [ -n "$ch" ] || return 1
+  f="$WIFIDIR/nui-hostapd.conf"
+  { printf 'interface=wlan0\ndriver=nl80211\nctrl_interface=%s/nui-hostapd\nssid2=%s\nhw_mode=g\nchannel=%s\n' "$WIFIDIR" "$(hexof "$ssid")" "$ch"
+    printf 'bridge=br0\nignore_broadcast_ssid=%s\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_psk=%s\n' "$hid" "$psk"; } > "$f.tmp" || return 1
+  # SELinux keeps hostapd out of /data/local: the config lives in /data/misc/wifi, system:wifi 660.
+  bb chown 1000:1010 "$f.tmp" 2>/dev/null; bb chmod 660 "$f.tmp"; bb mv -f "$f.tmp" "$f"
+}
+hostapd_enabled() { "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'; }
+stop_our_hostapd() { killpidfile "$ST/hostapd.pid"; del "$WIFIDIR/nui-hostapd.conf"; }
+
+# ---------------------------------------------------------------- LAN move (§3 "LAN move")
+br0_lan() { "$IP" -4 addr show dev br0 2>/dev/null | bb sed -n 's/.*inet \([0-9]*\.[0-9]*\.[0-9]*\)\.1\/24.*/\1/p' | bb head -1; }
+free_lan() { # first 192.168.101..110 /24 overlapping neither the upstream subnet nor any route
+  sub=$1; i=101
+  while [ $i -le 110 ]; do
+    c=192.168.$i.0/24
+    if ! overlap "$c" "$sub"; then
+      busy=0
+      for r in $("$IP" route show 2>/dev/null | bb awk '$1 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/ {print $1}'); do overlap "$c" "$r" && { busy=1; break; }; done
+      [ $busy = 0 ] && { echo 192.168.$i; return 0; }
+    fi
+    i=$((i+1))
+  done
+  return 1
+}
+rebind_sidecar() { $SH_CMD "$SIDECAR" </dev/null >/dev/null 2>&1 8>&- 9>&-; }
+set_vendor_range() { # keep mificonfig.json's DHCP range truthful (in place: the file stays the vendor's)
+  [ -f "$MIFICONFIG" ] || return 0
+  bb sed -e "s/\(\"DHCPrangeLow\"[[:space:]]*:[[:space:]]*\"\)[0-9.]*\"/\1$1.100\"/" \
+         -e "s/\(\"DHCPrangeHigh\"[[:space:]]*:[[:space:]]*\"\)[0-9.]*\"/\1$1.200\"/" "$MIFICONFIG" > "$ST/.mc.tmp" \
+    && bb cat "$ST/.mc.tmp" > "$MIFICONFIG"; del "$ST/.mc.tmp"
+}
+lan_move() { # lan_move <to>: steps 2-6, journalled; "lan" is written only once br0 really has <to>.1
+  to=$1; from=$(lan)
+  [ "$to" = "$from" ] && [ "$(br0_lan)" = "$to" ] && return 0
+  jadd "lan_from=$from"; jadd "lan_to=$to"
+  "$IP" -4 addr flush dev br0 2>/dev/null; "$IP" addr add "$to.1/24" dev br0 2>/dev/null
+  "$NDC" tether stop >/dev/null 2>&1; "$NDC" tether start "$to.100" "$to.200" >/dev/null 2>&1
+  [ "$(br0_lan)" = "$to" ] || { fail_code lan_move_failed; return 1; }
+  wr "$ST/lan" "$to"
+  rebind_sidecar
+  set_vendor_range "$to"
+  [ -s "$ST/dns.cur" ] && "$NDC" tether dns set $(rd "$ST/dns.cur") >/dev/null 2>&1
+  log "LAN moved $from -> $to"
+}
+lan_sync() { # "Interrupted move": br0's real address is the ground truth for lan, the sidecar and 3605
+  b=$(br0_lan); [ -n "$b" ] || return 0
+  if [ "$b" != "$(lan)" ]; then
+    log "lan file said $(lan), br0 has $b: following br0"; wr "$ST/lan" "$b"; rebind_sidecar
+  fi
+  [ "$b" = "$LAN_DEFAULT" ] && [ "$(jsonv DHCPrangeLow)" != "$LAN_DEFAULT.100" ] && [ -n "$(jsonv DHCPrangeLow)" ] && set_vendor_range "$LAN_DEFAULT"
+  return 0
+}
+
+# ---------------------------------------------------------------- transaction steps (each runs as its own process under timeout)
+wait_for() { # wait_for <seconds> <command...>
+  w=$1; shift; t=$(( $(now) + w ))
+  while :; do "$@" && return 0; [ "$(now)" -ge "$t" ] && return 1; bb sleep "$POLL"; done
+}
+no_stock_radio() { ! netd_hostapd && ! driver_loaded; }
+wpa_state() { "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 status 2>/dev/null | bb sed -n "s/^$1=//p"; }
+wpa_done() {
+  bb grep -q 'WRONG_KEY\|4-Way Handshake failed' "$RUN/wpa.log" 2>/dev/null && { echo wrong_password > "$ST/fail"; return 0; }
+  [ "$(wpa_state wpa_state)" = COMPLETED ]
+}
+have_lease() { [ -s "$ST/lease" ]; }
+ap_up() { our_hostapd && hostapd_enabled; }
+step() {
+  del "$ST/fail"
+  case "$1" in
+    2) [ -f "$TXN_CONF" ] && bb grep -q '^network=' "$TXN_CONF" || fail_code no_profile || return 1
+       hotspot_supported || fail_code hotspot_security_unsupported || return 1
+       if [ "$REQ_MODE" = wifi ]; then group_ok nocell || fail_code nocell_missing || return 1; fi ;;
+    3) rules add boundary && group_ok boundary || fail_code boundary_failed ;;
+    4) bb touch "$FLAG" && bb chmod 644 "$FLAG"
+       "$AM" broadcast -a com.mififorge.REPEATER --ez on true >/dev/null 2>&1
+       wait_for "$DL_4" no_stock_radio || fail_code vendor_did_not_release ;;
+    4p) # active-to-active: stop only the old uplink and its routing; driver, wlan0 (__ap), wlan1 and the chains stay
+       stop_our_hostapd; rules del session; restore_dns
+       "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
+       killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease" "$ST/lease.pending"; "$IP" -4 addr flush dev wlan1 2>/dev/null; return 0 ;;
+    5) "$INSMOD" "$WLAN_KO" >/dev/null 2>&1; wait_for 5 client_driver || fail_code driver_not_client_mode ;;
+    6) # AP conversion only on an existing, managed wlan0 with con_mode=0. p2p0 is NEVER retyped (kernel crash).
+       client_driver && has_if wlan0 && "$IW" dev wlan0 info 2>/dev/null | bb grep -q 'type managed' || fail_code wlan0_not_managed || return 1
+       "$IW" dev wlan0 set type __ap >/dev/null 2>&1 || fail_code iw_set_ap_failed || return 1
+       "$IW" dev wlan0 interface add wlan1 type __p2pcl >/dev/null 2>&1 && has_if wlan1 || fail_code wlan1_add_failed ;;
+    7) : > "$RUN/wpa.log"; bb chmod 600 "$RUN/wpa.log"
+       "$WPA_SUPPLICANT" -B -t -f "$RUN/wpa.log" -P "$ST/wpa.pid" -i wlan1 -D nl80211 -c "$TXN_CONF" >/dev/null 2>&1 || fail_code wpa_start_failed || return 1
+       wait_for "$DL_7" wpa_done || fail_code network_not_found || return 1
+       [ -f "$ST/fail" ] && return 1
+       f=$(wpa_state freq); [ -n "$f" ] || f=2437
+       if [ "$f" = 2484 ]; then ch=14; else ch=$(( (f - 2407) / 5 )); fi
+       wr "$ST/channel" "$ch" ;;
+    8) del "$ST/lease" "$ST/lease.pending"
+       bb udhcpc -i wlan1 -s "$DHCP_SCRIPT" -p "$ST/udhcpc.pid" -b -t 5 -T 3 >/dev/null 2>&1
+       wait_for "$DL_8" have_lease || fail_code no_dhcp_lease ;;
+    9) set -- $(rd "$ST/lease")
+       if overlap "$(lan).0/24" "$3"; then
+         to=$(free_lan "$3") || { fail_code no_free_subnet; return 1; }
+         lan_move "$to" || return 1
+       fi ;;
+    10) write_hostapd_conf || fail_code hostapd_conf_failed || return 1
+        "$HOSTAPD" -B -P "$ST/hostapd.pid" "$WIFIDIR/nui-hostapd.conf" >/dev/null 2>&1 || fail_code hostapd_failed || return 1
+        wait_for "$DL_10" ap_up || fail_code hostapd_not_enabled ;;
+    11) set -- $(rd "$ST/lease"); shift 4
+        rules add session && group_ok session || fail_code routing_failed || return 1
+        [ -f "$ST/dns.saved" ] || "$NDC" tether dns list 2>/dev/null | bb awk '$1==112 {print $3}' | bb tr '\n' ' ' > "$ST/dns.saved"
+        wr "$ST/dns.cur" "$*"
+        [ $# -gt 0 ] && "$NDC" tether dns set "$@" >/dev/null 2>&1; return 0 ;;
+    12) set -- $(rd "$ST/lease")
+        bb ping -c 1 -W 2 -I wlan1 "$4" >/dev/null 2>&1 || fail_code upstream_router_silent || return 1
+        bb nslookup "$PROBE_HOST" "$(lan).1" >/dev/null 2>&1 || fail_code dns_failed ;;
+  esac
+}
+restore_dns() { [ -f "$ST/dns.saved" ] && { s=$(rd "$ST/dns.saved"); [ -n "$s" ] && "$NDC" tether dns set $s >/dev/null 2>&1; }; del "$ST/dns.saved" "$ST/dns.cur"; return 0; }
+
+# run_step <n>: journal it, then run it under min(step deadline, remaining forward budget)
+run_step() {
+  [ -f "$MIFICONFIG" ] || { echo reset > "$ST/fail"; return 1; }
+  eval "d=\${DL_$1:-5}"
+  left=$(( FWD_END - $(now) )); [ "$left" -lt "$d" ] && d=$left
+  [ "$d" -gt 0 ] || { echo forward_deadline > "$ST/fail"; return 1; }
+  jadd "step $1"
+  bb timeout "$d" $SH_CMD "$SELF" __step "$1" 8>&- 9>&-; rc=$?
+  [ $rc = 0 ] && return 0
+  [ -s "$ST/fail" ] || echo "timeout" > "$ST/fail"
+  return 1
+}
+
+# ---------------------------------------------------------------- recovery (R1, R2a/b/c, R3)
+stage() {
+  case "$1" in
+    R1tear) rules del session; restore_dns; stop_our_hostapd
+            killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease"; "$IP" -4 addr flush dev wlan1 2>/dev/null
+            "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid" ;;
+    R1) bb timeout "$B_R1_TEAR" $SH_CMD "$SELF" __stage R1tear 8>&- 9>&-
+        bb awk '/^--- profile/{p=1;next} p' "$ST/prev" > "$ST/prev.conf"; bb chmod 600 "$ST/prev.conf"
+        export TXN_CONF="$ST/prev.conf" REQ_MODE=$(bb sed -n 's/^mode=//p' "$ST/prev")
+        plan=$(bb sed -n 's/^lan=//p' "$ST/prev")
+        FWD_END=$(( $(now) + B_R1 )); export FWD_END
+        for s in 7 8; do run_step "$s" || exit 1; done
+        if [ "$(lan)" != "$plan" ]; then lan_move "$plan" || exit 1; fi
+        for s in 10 11 12; do run_step "$s" || exit 1; done ;;
+    R2a) stop_our_hostapd; rules del session; restore_dns
+         killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease" "$ST/lease.pending"
+         "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
+         has_if wlan1 && "$IP" -4 addr flush dev wlan1 2>/dev/null; return 0 ;;
+    R2b) [ "$(lan)" = "$LAN_DEFAULT" ] && [ "$(br0_lan)" = "$LAN_DEFAULT" ] && return 0
+         lan_move "$LAN_DEFAULT" ;;
+    rmmod) has_if wlan1 && "$IW" dev wlan1 del >/dev/null 2>&1
+           driver_loaded && ! stock_driver && { "$RMMOD" wlan >/dev/null 2>&1 || return 1; }; return 0 ;;
+    bcast) "$AM" broadcast -a com.mififorge.REPEATER --ez on false >/dev/null 2>&1; return 0 ;;
+  esac
+}
+run_stage() { bb timeout "$1" $SH_CMD "$SELF" __stage "$2" 8>&- 9>&-; }
+# r2 [todo...]: the stock fallback. R2c is reserved: the flag delete always happens.
+r2() {
+  todo=""
+  run_stage "$B_R2A" R2a || todo="$todo r2a"
+  run_stage "$B_R2B" R2b || todo="$todo r2b"
+  t0=$(now)
+  run_stage $((B_R2C - 3)) rmmod || todo="$todo rmmod"
+  del "$FLAG"                                   # a file delete: always completes
+  run_stage 3 bcast
+  has_if wlan1 || rules del boundary            # only once wlan1 is gone does the boundary come down
+  echo "$todo"
+}
+# r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile
+r3() {
+  if wait_for "$B_R3" stock_verified; then
+    del "$ST/recovery"; echo verified
+  else
+    [ "${NO_RECOVERY_FILE:-0}" = 1 ] || wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"
+    echo pending
+  fi
+}
+txn_cleanup() { del "$ST/mode.pending" "$CAND" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$ST/fail"; : > "$ST/journal"; }
+# recover <err> <step>
+recover() {
+  err=$1; st=$2
+  log "recovering from $err at step $st (from $TXN_FROM)"
+  if [ "$TXN_FROM" = own ] && [ -f "$ST/prev" ] && client_driver && has_if wlan1; then
+    if bb timeout "$B_R1" $SH_CMD "$SELF" __stage R1 8>&- 9>&-; then
+      txn_cleanup; block_for_mode "$(mode)"
+      result "$err" "step=$st" restored=prev recovery=verified
+      return 0
+    fi
+    log "R1 (restore the previous session) failed"
+  fi
+  if jhas "step 4" || jhas "step 4p"; then
+    todo=$(r2)
+  else
+    # The radio was never touched (failed at steps 2-3): only the rules come back; the stock hotspot
+    # is left alone (no broadcast, which would restart it).
+    todo=""; rules del boundary
+  fi
+  block_for_mode "$(mode)"                      # back to the previous mode's block state
+  rec=$(r3 "$err" "$todo")
+  txn_cleanup
+  result "$err" "step=$st" restored=stock "recovery=$rec"
+  return 1
+}
+
+# ---------------------------------------------------------------- commit (step 13): one durable decision
+commit_roll() {
+  [ -f "$ST/commit" ] || return 0
+  cm=$(bb sed -n 's/^mode=//p' "$ST/commit"); cn=$(bb sed -n 's/^network=//p' "$ST/commit")
+  [ -f "$CAND" ] && merge_candidate; crash_point roll1
+  wr "$ST/mode" "$cm"; [ -n "$cn" ] && wr "$ST/network" "$cn"; crash_point roll2
+  block_for_mode "$cm"; crash_point roll3
+  del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND"; crash_point roll4
+  : > "$ST/journal"; del "$ST/commit" "$ST/backoff"
+}
+commit() {
+  crash_point commit_before
+  wr "$ST/commit" "mode=$REQ_MODE" "network=$TXN_NET" "candidate=$([ -f "$CAND" ] && echo "$CAND")"
+  crash_point commit_after
+  commit_roll
+  result ok
+  log "committed: mode=$REQ_MODE"
+}
+
+# ---------------------------------------------------------------- the start transaction (lock held)
+txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
+  T0=$(now)
+  [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_body nores
+  if stock_handoff; then TXN_FROM=stock; FWD=$B_FWD_STOCK
+  elif own_state; then TXN_FROM=own; FWD=$B_FWD_OWN
+  else
+    log "start: not in an accepted starting state"; result bad_state step=1; txn_cleanup
+    block_for_mode "$(mode)"; return 1
+  fi
+  FWD_END=$(( T0 + FWD )); export TXN_FROM FWD_END REQ_MODE TXN_CONF TXN_NET
+  if [ "$TXN_FROM" = own ]; then
+    on=$(rd "$ST/network")
+    { echo "mode=$(mode)"; echo "lan=$(lan)"; echo "network=$on"; echo "--- profile"; conf_header; network_block "$SAVED" "$on"; } > "$ST/prev.tmp"
+    bb chmod 600 "$ST/prev.tmp"; bb mv -f "$ST/prev.tmp" "$ST/prev"
+    steps="2 3 4p 7 8 9 10 11 12"
+  else
+    steps="2 3 4 5 6 7 8 9 10 11 12"
+  fi
+  for s in $steps; do
+    run_step "$s" || { recover "$(rd "$ST/fail")" "$s"; return 1; }
+  done
+  commit
+}
+
+stop_body() {
+  [ -s "$ST/journal" ] && jadd "stop"
+  todo=$(r2)
+  rec=$(r3 stopped "$todo")
+  : > "$ST/journal"
+  result "${STOP_RESULT:-stopped}" "recovery=$rec"
+}
+
+reset_guard() {
+  log "reset: /data/mificonfig.json is gone (reset button): back to stock, saved Wi-Fi deleted"
+  NO_RECOVERY_FILE=1 STOP_RESULT=reset stop_body
+  rules del nocell; rules del session; rules del boundary
+  del "$ST/mode" "$ST/network" "$ST/mode.pending" "$ST/backoff" "$SAVED" "$CAND" "$ST/prev" "$ST/commit" "$ST/recovery"
+  result reset
+}
+
+# ---------------------------------------------------------------- reconcile (lock held)
+reconcile_body() {
+  [ -f "$MIFICONFIG" ] || { reset_guard; return 0; }
+  hold_token >/dev/null && { log "reconcile: upgrade hold present, nothing to do"; return 0; }
+  lan_sync
+  if [ -f "$ST/commit" ]; then commit_roll; result ok committed_after_interrupt; fi
+  if [ -f "$ST/recovery" ]; then
+    todo=$(bb sed -n 's/^todo=//p' "$ST/recovery"); att=$(bb sed -n 's/^attempts=//p' "$ST/recovery")
+    left=""
+    for a in $todo; do
+      case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
+    done
+    del "$FLAG"
+    stock_verified || { run_stage 3 bcast; wait_for "$B_R3" stock_verified; }
+    if stock_verified; then
+      del "$ST/recovery"; [ -z "$left" ] && rules del boundary
+      bb sed -i 's/recovery=pending/recovery=verified/' "$ST/result" 2>/dev/null
+      log "recovery verified"
+    else
+      att=$(( ${att:-0} + 1 ))
+      if [ "$att" -ge 3 ]; then
+        del "$ST/recovery"; bb sed -i 's/recovery=pending/recovery=failed/' "$ST/result" 2>/dev/null
+        log "recovery failed after 3 passes: handing the radio back to the vendor app"; NO_RECOVERY_FILE=1
+      else
+        wr "$ST/recovery" "recovery=pending" "attempts=$att" "todo=$left"; return 0
+      fi
+    fi
+  fi
+  if [ -s "$ST/journal" ]; then
+    log "reconcile: interrupted transition"
+    TXN_FROM=stock; [ -f "$ST/prev" ] && client_driver && has_if wlan1 && TXN_FROM=own; export TXN_FROM
+    recover interrupted reconcile
+    : > "$ST/journal"
+  fi
+  if [ -f "$FLAG" ] && ! session_running && ! our_wpa && ! our_hostapd; then
+    log "reconcile: flag without a session: removing it"; del "$FLAG"
+  fi
+  if [ ! -f "$FLAG" ] && ours_present; then
+    log "reconcile: our pieces without the flag: stop"; stop_body
+  fi
+  [ "${NO_RECOVERY_FILE:-0}" = 1 ] && [ ! -f "$FLAG" ] && run_stage 3 bcast
+  block_for_mode "$(mode)"
+  [ "$1" = nores ] && return 0
+  resume_path
+}
+resume_path() {
+  m=$(mode); n=$(rd "$ST/network")
+  case "$m" in wifi|wifi_backup) ;; *) return 0 ;; esac
+  session_running && return 0
+  [ -s "$ST/journal" ] && return 0
+  hold_token >/dev/null && return 0
+  [ -n "$n" ] && join_conf_for "$n" "$ST/join.conf" || { result no_saved_network; return 1; }
+  if ! wait_for "$HANDOFF_WAIT" stock_handoff; then result resume_no_handoff; backoff_next; return 1; fi
+  REQ_MODE=$m TXN_CONF="$ST/join.conf" TXN_NET=$n txn || { backoff_next; return 1; }
+  del "$ST/backoff"
+}
+backoff_next() {
+  a=$(bb sed -n 's/^attempt=//p' "$ST/backoff" 2>/dev/null); a=$(( ${a:-0} + 1 ))
+  set -- $BACKOFF; i=1; w=$1
+  for x in "$@"; do [ $i -le $a ] && w=$x; i=$((i+1)); done
+  wr "$ST/backoff" "attempt=$a" "next=$(( $(now) + w ))"
+  log "back-off: retry $a in $w s"
+}
+
+# ---------------------------------------------------------------- lock plumbing
+# with_lock <wait|-n> <function...>: runs under the radio lock; exit 75 = busy
+with_lock() {
+  w=$1; shift
+  ( if [ "$w" = -n ]; then bb flock -n 9 || exit 75; else bb timeout "$w" "$BB" flock 9 || exit 75; fi
+    "$@" ) 9>"$LOCK"
+}
+
+# ---------------------------------------------------------------- request (sidecar acceptance)
+request_body() { # runs under the lock: steps 2-4 of acceptance, then the background continuation
+  kind=$1; shift
+  if held_against ""; then echo busy_upgrade; return 0; fi
+  case "$kind" in
+    join)
+      hid=$1; rm_=$2; ssid=$3
+      [ "$rm_" = - ] && { rm_=$(mode); [ "$rm_" = 4g ] && rm_=wifi_backup; }
+      case "$rm_" in wifi|wifi_backup) ;; *) echo error:bad_mode; return 0 ;; esac
+      mkprofile "$CAND" "$hid" "$ssid" <&3 || { del "$CAND"; echo error:bad_network; return 0; }
+      wr "$ST/mode.pending" "$rm_"
+      if [ "$rm_" = wifi ]; then rules add nocell; group_ok nocell || { del "$CAND" "$ST/mode.pending"; block_for_mode; echo error:nocell_unavailable; return 0; }; fi
+      echo switching
+      ( "$BB" setsid $SH_CMD "$SELF" __bg start "$rm_" "$CAND" "$(profile_ssid "$CAND")" </dev/null >/dev/null 2>&1 3<&- & ) ;;
+    mode)
+      rm_=$1; cur=$(mode)
+      case "$rm_" in 4g|wifi|wifi_backup) ;; *) echo error:bad_mode; return 0 ;; esac
+      [ "$rm_" = "$cur" ] && ! [ -f "$ST/mode.pending" ] && { echo done; return 0; }
+      n=$(rd "$ST/network")
+      if [ "$rm_" != 4g ] && [ -z "$n" ]; then echo error:no_network; return 0; fi
+      wr "$ST/mode.pending" "$rm_"
+      if [ "$rm_" = wifi ]; then rules add nocell; group_ok nocell || { del "$ST/mode.pending"; block_for_mode; echo error:nocell_unavailable; return 0; }; fi
+      echo switching
+      ( "$BB" setsid $SH_CMD "$SELF" __bg mode "$rm_" </dev/null >/dev/null 2>&1 3<&- & ) ;;
+    forget)
+      hx=$(hexof "$1"); n=$(rd "$ST/network")
+      if [ "$hx" = "$n" ] && { [ "$(mode)" != 4g ] || session_running; }; then
+        wr "$ST/mode.pending" 4g; echo switching
+        ( "$BB" setsid $SH_CMD "$SELF" __bg forget "$hx" </dev/null >/dev/null 2>&1 3<&- & )
+      else
+        [ -f "$SAVED" ] && { without_network "$SAVED" "$hx" > "$SAVED.tmp"; bb chmod 600 "$SAVED.tmp"; bb mv -f "$SAVED.tmp" "$SAVED"; }
+        [ "$hx" = "$n" ] && del "$ST/network"
+        log "forgot a saved network"; echo done
+      fi ;;
+  esac
+}
+bg_body() { # background continuation; the radio lock is the inherited fd 9
+  kind=$1; shift
+  case "$kind" in
+    start) REQ_MODE=$1 TXN_CONF=$2 TXN_NET=$3 txn ;;
+    mode)
+      rm_=$1
+      [ -s "$ST/journal" ] || [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] && reconcile_body nores
+      if [ "$rm_" = 4g ]; then
+        session_running || ours_present && STOP_RESULT=ok stop_body
+        rules del nocell; wr "$ST/mode" 4g; del "$ST/mode.pending" "$ST/backoff"; result ok mode=4g
+      elif session_running || [ "$(mode)" != 4g ]; then
+        # Wi-Fi only <-> Wi-Fi with 4G backup: only the block changes (it was added at acceptance for wifi)
+        [ "$rm_" = wifi ] || rules del nocell
+        wr "$ST/mode" "$rm_"; del "$ST/mode.pending"; result ok "mode=$rm_"
+      else
+        n=$(rd "$ST/network")
+        join_conf_for "$n" "$ST/join.conf" && REQ_MODE=$rm_ TXN_CONF="$ST/join.conf" TXN_NET=$n txn
+      fi ;;
+    forget)
+      STOP_RESULT=ok stop_body; rules del nocell
+      [ -f "$SAVED" ] && { without_network "$SAVED" "$1" > "$SAVED.tmp"; bb chmod 600 "$SAVED.tmp"; bb mv -f "$SAVED.tmp" "$SAVED"; }
+      wr "$ST/mode" 4g; del "$ST/network" "$ST/mode.pending" "$ST/backoff"; result ok forgot ;;
+  esac
+}
+
+# ---------------------------------------------------------------- ensure (watchdog)
+probe_ok() { set -- $(rd "$ST/lease"); [ -n "$4" ] && bb ping -c 1 -W 2 -I wlan1 "$4" >/dev/null 2>&1; }
+ladder() { # one recovery ladder; 0 = uplink back
+  log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
+  "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
+  p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
+  wait_for "$DL_LADDER1" probe_ok && return 0
+  log "watchdog: ladder step 2 (restart the uplink, hotspot stays up)"
+  oldch=$(rd "$ST/channel")
+  "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"; killpidfile "$ST/udhcpc.pid" USR2
+  bb timeout "$DL_LADDER2" $SH_CMD "$SELF" __ladder2 8>&- 9>&- || return 1
+  if [ "$(rd "$ST/channel")" != "$oldch" ]; then
+    log "watchdog: upstream moved to channel $(rd "$ST/channel"): restarting our hostapd"
+    stop_our_hostapd; bb timeout "$DL_10" $SH_CMD "$SELF" __step 10 8>&- 9>&- || return 1
+  fi
+  rules add session; probe_ok
+}
+ladder2_body() {
+  n=$(rd "$ST/network"); join_conf_for "$n" "$ST/join.conf" || exit 1
+  export TXN_CONF="$ST/join.conf"
+  step 7 && step 8 || exit 1
+  wait_for 10 probe_ok
+}
+ensure_tick() { # one pass; returns 1 when the loop should end
+  held_against "" >/dev/null && return 1
+  if [ ! -f "$MIFICONFIG" ]; then with_lock "$DL_LOCK" reset_guard; return 1; fi
+  [ -f "$ST/commit" ] || [ -f "$ST/recovery" ] || [ -s "$ST/journal" ] && return 1   # reconcile's job
+  m=$(mode); [ "$m" = 4g ] && return 1
+  if [ -f "$ST/lease.pending" ] && session_running; then
+    with_lock -n renewal_txn; return 0
+  fi
+  if session_running; then
+    with_lock -n probe_ok; rc=$?
+    [ $rc = 0 ] && { del "$ST/misses"; return 0; }
+    [ $rc = 75 ] && return 0
+    mi=$(( $(rd "$ST/misses" || echo 0) + 1 )); wr "$ST/misses" "$mi"
+    [ "$mi" -lt "$PROBE_MISSES" ] && return 0
+    del "$ST/misses"
+    with_lock -n ladder; rc=$?
+    if [ $rc = 0 ]; then
+      del "$ST/ladders"; wr "$RUN/watchdog.last" "event=recovered at=$(bb date +%s)"; log "watchdog: uplink recovered"; return 0
+    fi
+    [ $rc = 75 ] && return 0
+    l=$(( $(rd "$ST/ladders" || echo 0) + 1 )); wr "$ST/ladders" "$l"
+    wr "$RUN/watchdog.last" "event=ladder_failed count=$l at=$(bb date +%s)"
+    if [ "$m" = wifi_backup ] && [ "$l" -ge 3 ]; then
+      log "watchdog: 3 ladders failed, falling back to 4G"; del "$ST/ladders"
+      STOP_RESULT=fallback_4g with_lock "$DL_LOCK" stop_body; backoff_next
+      wr "$RUN/watchdog.last" "event=fallback_4g at=$(bb date +%s)"
+    fi
+    return 0
+  fi
+  # not running, mode wants Wi-Fi: back-off retries (Wi-Fi only never falls back to cellular)
+  nx=$(bb sed -n 's/^next=//p' "$ST/backoff" 2>/dev/null)
+  [ -n "$nx" ] && [ "$(now)" -lt "$nx" ] && return 0
+  if [ -f "$RUN/scan.last" ] && [ $(( $(now) - $(bb stat -c %Y "$RUN/scan.last" 2>/dev/null || echo 0) )) -lt 600 ] 2>/dev/null; then
+    bb grep -q "^$(rd "$ST/network")	" "$RUN/scan.last" || { log "back-off: network not in the last scan"; backoff_next; return 0; }
+  fi
+  with_lock -n resume_path
+  return 0
+}
+renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, apply it, rebuild table 100
+  set -- $(rd "$ST/lease.pending")
+  jadd "renewal"
+  T0=$(now)
+  if overlap "$(lan).0/24" "$3"; then
+    to=$(free_lan "$3") || { del "$ST/lease.pending"; : > "$ST/journal"; STOP_RESULT=no_free_subnet stop_body; backoff_next; return 0; }
+    bb timeout 30 $SH_CMD "$SELF" __lanmove "$to" 8>&- 9>&- || { del "$ST/lease.pending"; : > "$ST/journal"; STOP_RESULT=renewal_failed stop_body; backoff_next; return 0; }
+    res=lan_moved_on_renewal
+  else res=lease_renewed; fi
+  "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$1/$2" dev wlan1 2>/dev/null
+  bb mv -f "$ST/lease.pending" "$ST/lease"
+  rules del session; rules add session
+  shift 4; [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }
+  : > "$ST/journal"
+  result "$res"
+}
+
+# ---------------------------------------------------------------- dhcp events (udhcpc -s, via repeater-dhcp.sh)
+dhcp_event() {
+  case "$1" in
+    bound|renew)
+      len=$(mask2len "${subnet:-255.255.255.0}"); net=$(net_of "$ip" "$len")
+      line="$ip $len $net/$len ${router%% *} $dns"
+      if [ "$1" = renew ] && [ -s "$ST/lease" ]; then
+        set -- $(rd "$ST/lease")
+        if [ "$1 $3 $4" = "$ip $net/$len ${router%% *}" ]; then wr "$ST/lease" "$line"; return 0; fi
+        # Changed lease: never apply it here. If it overlaps the LAN, wlan1 and br0 would overlap;
+        # either way the renewal transaction (ensure) applies it and rebuilds table 100.
+        wr "$ST/lease.pending" "$line"; log "dhcp: renewed lease changed, left for the renewal transaction"; return 0
+      fi
+      "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
+      wr "$ST/lease" "$line" ;;
+    deconfig) [ -s "$ST/lease" ] || "$IP" -4 addr flush dev wlan1 2>/dev/null ;;
+  esac
+  return 0
+}
+
+# ---------------------------------------------------------------- scan (3601)
+# iw's scan output -> one line per BSS: ssidhex dBm freq security (open|wpa|wpa2|wpa3|enterprise)
+scan_body() {
+  session_running || { echo unavailable; return 0; }
+  "$IW" dev wlan1 scan 2>/dev/null | bb awk '
+    function hx(s,  i,o,c){o="";for(i=1;i<=length(s);i++){c=substr(s,i,1);o=o sprintf("%02x",ord[c])};return o}
+    function out(){ if(bss && ssid!=""){ sec="open"; if(rsn){ sec=(sae && !psk)?"wpa3":(x1?"enterprise":"wpa2") } else if(wpa){ sec=x1?"enterprise":"wpa" }
+                     printf "%s\t%d\t%d\t%s\n", hx(ssid), sig, freq, sec } }
+    BEGIN{ for(i=0;i<256;i++) ord[sprintf("%c",i)]=i }
+    /^BSS /{ out(); bss=1; ssid=""; sig=-100; freq=0; rsn=wpa=psk=sae=x1=0; next }
+    /^\tfreq:/{ freq=$2+0 } /^\tsignal:/{ sig=$2+0 } /^\tSSID: /{ ssid=substr($0, index($0,"SSID: ")+6) }
+    /^\tRSN:/{ rsn=1 } /^\tWPA:/{ wpa=1 }
+    /Authentication suites:/{ if($0~/PSK/) psk=1; if($0~/SAE/) sae=1; if($0~/802\.1X/) x1=1 }
+    END{ out() }' > "$RUN/scan.tmp"
+  bb chmod 600 "$RUN/scan.tmp"; bb mv -f "$RUN/scan.tmp" "$RUN/scan.last"
+  bb cat "$RUN/scan.last"
+}
+
+# ---------------------------------------------------------------- status (3605)
+status_body() {
+  echo "mode=$(mode)"
+  echo "mode_pending=$(rd "$ST/mode.pending")"
+  if session_running; then echo "active=wifi"; elif [ "$(mode)" = wifi ]; then echo "active=none"; else echo "active=4g"; fi
+  echo "network=$(rd "$ST/network")"
+  if session_running; then
+    set -- $(rd "$ST/lease")
+    echo "up_ip=$1"; echo "up_gateway=$4"; echo "up_channel=$(rd "$ST/channel")"
+    echo "up_ssid=$(hexof "$(wpa_state ssid | bb head -1)")"
+    echo "up_signal=$("$WPA_CLI" -p "$WPA_CTRL" -i wlan1 signal_poll 2>/dev/null | bb sed -n 's/^RSSI=//p')"
+    echo "hotspot_channel=$(rd "$ST/channel")"
+  else
+    echo "hotspot_channel=$(jsonv WIFIchannel)"
+  fi
+  echo "lan_address=$(lan).1"
+  echo "result=$(rd "$ST/result")"
+  if [ -f "$ST/recovery" ]; then echo "recovery=pending"; else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
+  if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
+  echo "guard_last=$(rd "$RUN/guard.last")"
+  echo "watchdog_last=$(rd "$RUN/watchdog.last")"
+  echo "clients=$(bb awk '$6=="br0" && $3=="0x2"' "$ARP" 2>/dev/null | bb wc -l)"
+  echo "backoff_next=$(bb sed -n 's/^next=//p' "$ST/backoff" 2>/dev/null)"
+}
+
+handoff_body() { # install.sh's pre-package check, under the radio lock: nothing of ours anywhere, stock verified
+  [ ! -f "$FLAG" ] || { echo "flag present"; return 1; }
+  [ ! -s "$ST/journal" ] || { echo "journal not empty"; return 1; }
+  [ ! -f "$ST/recovery" ] && [ ! -f "$ST/commit" ] || { echo "recovery or commit pending"; return 1; }
+  ! our_wpa && ! our_hostapd && ! pid_of_file "$ST/udhcpc.pid" >/dev/null && ! has_if wlan1 || { echo "repeater processes running"; return 1; }
+  stock_verified || { echo "stock hotspot not verified"; return 1; }
+  echo ok
+}
+sh_start_wrap() { # start <mode> <network>: the committed network, from the saved profiles
+  [ -n "$2" ] && join_conf_for "$2" "$ST/join.conf" || { result no_saved_network; return 1; }
+  REQ_MODE=$1 TXN_CONF="$ST/join.conf" TXN_NET=$2 txn
+}
+sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (which ends in the resume path)
+  t=$(hold_token 2>/dev/null); [ -n "$t" ] && [ "$t" != "$1" ] && { echo busy_upgrade; return 76; }
+  del "$ST/hold"; log "upgrade hold removed: resuming"
+  reconcile_body
+}
+
+# ---------------------------------------------------------------- dispatch
+tok=""
+args_tok() { while [ $# -gt 0 ]; do [ "$1" = --token ] && tok=$2 && shift; shift; done; }
+setup_dirs
+cmd=$1; [ $# -gt 0 ] && shift
+case "$cmd" in
+  __step) step "$@"; exit $? ;;
+  __stage) stage "$@"; exit $? ;;
+  __rules) rules_cs_body "$@"; exit $? ;;
+  __ladder2) ladder2_body; exit $? ;;
+  __lanmove) lan_move "$1"; exit $? ;;
+  __bg) bg_body "$@"; exit $? ;;
+  dhcp-event) dhcp_event "$@"; exit 0 ;;
+  guard)
+    if [ "$1" = --once ]; then rules check; exit $?; fi
+    while :; do rules check; bb sleep "$GUARD_PERIOD"; done ;;
+  block-sync) block_for_mode "$(mode)"; exit 0 ;;
+  status) status_body; exit 0 ;;
+  scan) with_lock "$DL_LOCK" scan_body || echo busy; exit 0 ;;
+  handoff-check) with_lock "$DL_LOCK" handoff_body; rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
+  request)
+    k=$1; shift
+    held_against "" && { echo busy_upgrade; exit 0; }
+    exec 3<&0
+    with_lock "$DL_LOCK" request_body "$k" "$@" || { [ $? = 75 ] && echo busy; }
+    exit 0 ;;
+  start|stop|resume)
+    args_tok "$@"
+    if held_against "$tok"; then echo busy_upgrade; exit 76; fi
+    case "$cmd" in
+      start) n=$(rd "$ST/network"); m=$(mode); [ "$m" = 4g ] && m=wifi_backup
+             with_lock "$DL_LOCK" sh_start_wrap "$m" "$n" ;;
+      stop) with_lock "$DL_LOCK" stop_body ;;
+      resume) with_lock "$HOLD_WAIT" sh_resume_wrap "$tok" ;;
+    esac
+    rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
+  hold)
+    t=$(bb dd if=/dev/urandom bs=12 count=1 2>/dev/null | bb md5sum | bb cut -c1-24)
+    with_lock "$HOLD_WAIT" wr "$ST/hold" "$t $(now) $(rd "$BOOTID")" || { echo busy; exit 75; }
+    log "upgrade hold taken"; echo "$t"; exit 0 ;;
+  reconcile) with_lock "$DL_LOCK" reconcile_body; rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
+  ensure)
+    if [ "$1" = --once ]; then ensure_tick; exit 0; fi
+    while ensure_tick; do bb sleep "$PROBE_EVERY"; done; exit 0 ;;
+  *) bb sed -n '2,20p' "$SELF" >&2; exit 2 ;;
+esac

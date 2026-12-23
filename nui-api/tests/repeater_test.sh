@@ -1,0 +1,446 @@
+#!/bin/sh
+# Host tests for nui-api/bin/repeater.sh (spec 001 §3), against stubbed device tools.
+#   busybox sh nui-api/tests/repeater_test.sh [test-name-substring]
+# Needs only busybox (and coreutils/awk for the stubs). Nothing touches a device or the host network.
+. "$(dirname "$0")/lib.sh"
+ONLY=${1:-}
+
+HOME_HX=$(hex HomeNet)
+join() { # join <ssid> <password> <mode|->   -> prints the request answer
+  printf '%s\n' "$2" | rep request join 0 "$3" "$1"
+}
+session_up() { [ -f "$NUI/run/repeater.on" ] && [ -n "$(running_procs wpa_supplicant)" ] && [ -d "$W/net/wlan1" ]; }
+stock_up() { [ ! -f "$NUI/run/repeater.on" ] && [ -f "$W/tethered" ] && [ "$(cat "$W/con_mode" 2>/dev/null)" = 1 ]; }
+connect_home() { # a committed Wi-Fi-with-4G-backup session on HomeNet
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+}
+
+t_success() {
+  connect_home
+  eq "$(st mode)" wifi_backup "committed mode"
+  eq "$(st network)" "$HOME_HX" "committed network"
+  ok session_up
+  has "$NUI/run/repeater/result" "code=ok"
+  ok [ ! -s "$NUI/run/repeater/journal" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok [ ! -f "$NUI/run/repeater/mode.pending" ]
+  has "$NUI/wifi/wpa_supplicant.conf" "ssid=$HOME_HX"
+  ok chain_hooked filter nui_rep_in INPUT
+  ok chain_hooked mangle nui_rep_in_m PREROUTING
+  ok chain_hooked filter nui_rep_fwd FORWARD
+  ok chain_hooked nat nui_rep_nat POSTROUTING
+  no chain_hooked filter nui_nocell FORWARD
+  # nui_rep_fwd goes AFTER nui_acl_fwd, so blocked devices stay blocked
+  eq "$(grep -n 'nui_acl_fwd\|nui_rep_fwd' "$W/ipt/filter/FORWARD" | cut -d: -f2 | tr '\n' ' ')" "-i br0 -j nui_acl_fwd -j nui_rep_fwd " "FORWARD order"
+  has "$W/iprules" "^90:.*from 192.168.1.50 lookup 100"
+  has "$W/iprules" "^91:.*iif br0 lookup 100"
+  has "$W/iprules" "^92:.*to 192.168.1.1 lookup 100"
+  has "$W/routes100" "unreachable default metric 1000"
+  has "$W/routes100" "default via 192.168.1.1 dev wlan1"
+  # hotspot: WPA2-CCMP, hashed PSK, the upstream's channel, never the plain password
+  has "$W/hostapd.conf.seen" "^rsn_pairwise=CCMP"
+  has "$W/hostapd.conf.seen" "^wpa_psk=[0-9a-f]\{64\}$"
+  has "$W/hostapd.conf.seen" "^channel=6$"
+  has "$W/hostapd.conf.seen" "^bridge=br0$"
+  # flag is world-readable (the vendor app, uid 1000, reads it); private state is not
+  eq "$(stat -c %a "$NUI/run/repeater.on")" 644 "flag mode"
+  eq "$(stat -c %a "$NUI/run/repeater")" 700 "state dir mode"
+  eq "$(stat -c %a "$NUI/wifi/wpa_supplicant.conf")" 600 "saved networks mode"
+  hasnt "$W/calls.log" "wpa_supplicant .* -d"
+}
+
+t_fail_step7_from_stock() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet wrong-horse wifi_backup)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=wrong_password step=7 restored=stock recovery=verified"
+  eq "$(st mode)" "" "mode unchanged (never committed)"
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok [ ! -f "$NUI/wifi/wpa_supplicant.conf" ]
+  ok [ ! -f "$NUI/run/repeater/mode.pending" ]
+  ok stock_up
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  ok [ ! -s "$NUI/run/repeater/journal" ]
+  no chain_hooked filter nui_rep_in INPUT
+  no chain_hooked mangle nui_rep_in_m PREROUTING
+  ok [ ! -s "$W/iprules" ]
+}
+
+t_active_to_active_restores_prev() {
+  connect_home
+  psk_before=$(grep 'psk=' "$NUI/wifi/wpa_supplicant.conf")
+  eq "$(join HomeNet wrong-horse -)" switching "second join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=wrong_password step=7 restored=prev recovery=verified"
+  eq "$(grep 'psk=' "$NUI/wifi/wpa_supplicant.conf")" "$psk_before" "saved entry intact"
+  eq "$(st mode)" wifi_backup "mode unchanged"
+  eq "$(st network)" "$HOME_HX" "network unchanged"
+  ok session_up
+  ok [ ! -f "$NUI/run/repeater/prev" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok chain_hooked filter nui_rep_in INPUT
+  # active-to-active never reloads the driver or retypes interfaces (step 4' replaces 4-6)
+  eq "$(grep -c '^insmod' "$W/calls.log")" 1 "insmod count"
+}
+
+t_crash_before_commit_rolls_back() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=commit_before; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -s "$NUI/run/repeater/journal" ]
+  ok [ ! -f "$NUI/run/repeater/commit" ]
+  rep reconcile >/dev/null
+  eq "$(st mode)" "" "mode stays old"
+  eq "$(st network)" "" "network stays old"
+  ok [ ! -f "$NUI/wifi/wpa_supplicant.conf" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  has "$NUI/run/repeater/result" "code=interrupted"
+  ok stock_up
+}
+
+t_crash_after_commit_rolls_forward() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=commit_after; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -f "$NUI/run/repeater/commit" ]
+  eq "$(st mode)" "" "not yet rolled forward"
+  rep reconcile >/dev/null
+  eq "$(st mode)" wifi "mode rolled forward"
+  eq "$(st network)" "$HOME_HX" "network rolled forward"
+  has "$NUI/wifi/wpa_supplicant.conf" "ssid=$HOME_HX"
+  ok [ ! -f "$NUI/run/repeater/commit" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok [ ! -s "$NUI/run/repeater/journal" ]
+  has "$NUI/run/repeater/result" "committed_after_interrupt"
+  ok chain_hooked filter nui_nocell FORWARD
+  ok session_up
+}
+
+t_crash_mid_rollforward_is_idempotent() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=roll2; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -f "$NUI/run/repeater/commit" ]
+  rep reconcile >/dev/null
+  eq "$(st mode)" wifi_backup "mode"
+  eq "$(grep -c "ssid=$HOME_HX" "$NUI/wifi/wpa_supplicant.conf")" 1 "merged exactly once"
+  ok [ ! -f "$NUI/run/repeater/commit" ]
+}
+
+t_wifi_only_block_before_switching() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/am_block"    # park the background transaction at step 4 (the vendor broadcast)
+  ans=$(join HomeNet correct-horse wifi)
+  eq "$ans" switching "join answer"
+  # at the moment "switching" was answered, the cellular block is in place and checked
+  ok chain_hooked filter nui_nocell FORWARD
+  ok chain_hooked filter nui_nocell_out OUTPUT
+  has "$W/ipt/filter/nui_nocell_out" "-m owner --uid-owner"
+  has "$NUI/run/rules.want" "^nocell chain filter nui_nocell FORWARD"
+  # and it was inserted before the hotspot was touched
+  n1=$(grep -n 'iptables -t filter -I FORWARD 1 -j nui_nocell' "$W/calls.log" | head -1 | cut -d: -f1)
+  n2=$(grep -n '^am broadcast' "$W/calls.log" | head -1 | cut -d: -f1)
+  ok [ -n "$n1" ]
+  [ -z "$n2" ] || ok [ "$n1" -lt "$n2" ]
+  rm -f "$W/am_block"; wait_idle
+  eq "$(st mode)" wifi "committed"
+  ok chain_hooked filter nui_nocell FORWARD
+}
+
+t_wifi_only_refused_without_xt_owner() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/no_owner"
+  eq "$(join HomeNet correct-horse wifi)" "error:nocell_unavailable" "answer"
+  wait_idle
+  ok [ ! -f "$NUI/run/repeater/mode.pending" ]
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok stock_up
+  hasnt "$W/calls.log" "^am broadcast"
+}
+
+t_failed_4g_to_wifi_only_removes_block() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet wrong-horse wifi)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=wrong_password"
+  eq "$(st mode)" "" "still 4G only"
+  no chain_hooked filter nui_nocell FORWARD
+  no chain_hooked filter nui_nocell_out OUTPUT
+  hasnt "$NUI/run/rules.want" "^nocell "
+  ok stock_up
+}
+
+t_failed_switch_in_wifi_only_keeps_block() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  eq "$(rep stop)" "" "stop prints nothing"
+  ok stock_up
+  ok chain_hooked filter nui_nocell FORWARD     # stop never removes nui_nocell ...
+  eq "$(st mode)" wifi "... and never changes mode"
+  add_ap Cafe cafe-horse1 "10.0.0.9 255.255.255.0 10.0.0.1 10.0.0.1"
+  eq "$(join Cafe wrong-horse wifi)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=wrong_password"
+  ok chain_hooked filter nui_nocell FORWARD
+  eq "$(st mode)" wifi "mode"
+}
+
+t_guard_repairs_and_respects_want() {
+  connect_home
+  # netd (or anyone) drops both boundary copies at once
+  grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"; rm "$W/ipt/filter/nui_rep_in"
+  grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"; rm "$W/ipt/mangle/nui_rep_in_m"
+  : > "$W/ipt/nat/nui_rep_nat"                     # a rule lost from a hooked chain
+  sed -i '/^90:/d' "$W/iprules"
+  rep guard --once
+  ok chain_hooked filter nui_rep_in INPUT
+  ok chain_hooked mangle nui_rep_in_m PREROUTING
+  has "$W/ipt/filter/nui_rep_in" "^-i wlan1 -j DROP$"
+  has "$W/ipt/nat/nui_rep_nat" "MASQUERADE"
+  has "$W/iprules" "^90:"
+  has "$NUI/run/repeater.log" "guard: re-added nui_rep_in (last seen"
+  has "$NUI/run/guard.last" "repaired="
+  # rules the boundary atomically: the hook is inserted only after the chain is complete
+  n_rule=$(grep -n 'iptables -t filter -A nui_rep_in -i wlan1 -j DROP' "$W/calls.log" | tail -1 | cut -d: -f1)
+  n_hook=$(grep -n 'iptables -t filter -I INPUT 1 -j nui_rep_in' "$W/calls.log" | tail -1 | cut -d: -f1)
+  ok [ "$n_rule" -lt "$n_hook" ]
+  # after stop the boundary and the session leave rules.want: the guard must not bring them back
+  rep stop >/dev/null
+  no chain_hooked filter nui_rep_in INPUT
+  rep guard --once
+  no chain_hooked filter nui_rep_in INPUT
+  no chain_hooked filter nui_rep_fwd FORWARD
+  ok [ ! -s "$W/iprules" ]
+}
+
+t_renewal_no_free_subnet_stops() {
+  # upstream on the hotspot's own subnet: the LAN moves to 192.168.101 at step 9
+  add_ap Clash clash-horse1 "192.168.100.77 255.255.255.0 192.168.100.254 192.168.100.254"
+  eq "$(join Clash clash-horse1 wifi_backup)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=ok"
+  eq "$(st lan)" 192.168.101 "LAN moved"
+  eq "$(cat "$W/addr/br0")" 192.168.101.1/24 "br0 re-addressed"
+  eq "$(tail -1 "$W/sidecar.log")" 192.168.101 "sidecar rebound"
+  has "$W/mificonfig.json" '"DHCPrangeLow":"192.168.101.100"'
+  has "$W/calls.log" "ndc tether start 192.168.101.100 192.168.101.200"
+  # a renewal now hands out a /16 that covers every candidate /24
+  echo "192.168.5.5 16 192.168.0.0/16 192.168.0.1 192.168.0.1" > "$NUI/run/repeater/lease.pending"
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=no_free_subnet"
+  ok stock_up
+  eq "$(st lan)" 192.168.100 "LAN back"
+  eq "$(cat "$W/addr/br0")" 192.168.100.1/24 "br0 back"
+  eq "$(tail -1 "$W/sidecar.log")" 192.168.100 "sidecar back on 192.168.100.1"
+  eq "$(st mode)" wifi_backup "mode kept (back-off retries later)"
+  ok [ -f "$NUI/run/repeater/backoff" ]
+}
+
+t_renewal_with_free_subnet_moves_lan() {
+  connect_home
+  echo "192.168.100.60 24 192.168.100.0/24 192.168.100.1 192.168.100.1" > "$NUI/run/repeater/lease.pending"
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lan_moved_on_renewal"
+  eq "$(st lan)" 192.168.101 "LAN moved"
+  ok session_up
+  has "$W/iprules" "from 192.168.100.60 lookup 100"
+}
+
+t_hold_refuses_manual_actions() {
+  connect_home
+  tok=$(rep hold)
+  ok [ -n "$tok" ]
+  eq "$(rep request mode 4g)" busy_upgrade "3604 under hold"
+  eq "$(printf 'x\n' | rep request join 0 - Other)" busy_upgrade "3602 under hold"
+  eq "$(rep request forget HomeNet)" busy_upgrade "3603 under hold"
+  eq "$(rep stop)" busy_upgrade "stop without token"
+  eq "$(rep start)" busy_upgrade "start without token"
+  eq "$(rep resume --token nope)" busy_upgrade "resume with a wrong token"
+  rep ensure --once
+  ok session_up                                    # reconcile/ensure do nothing under a hold
+  rep stop --token "$tok" >/dev/null
+  ok stock_up
+  eq "$(st mode)" wifi_backup "stop keeps the saved mode"
+  ok [ -f "$NUI/run/repeater/hold" ]
+  rep resume --token "$tok" >/dev/null
+  ok [ ! -f "$NUI/run/repeater/hold" ]
+  ok session_up                                    # resume = all of reconcile, ending in the resume path
+  has "$NUI/run/repeater/result" "code=ok"
+}
+
+t_stale_hold_is_ignored() {
+  connect_home
+  echo "sometoken 0 test-boot-0" > "$NUI/run/repeater/hold"   # from an earlier boot
+  eq "$(rep request mode wifi_backup)" done "no change needed, not busy_upgrade"
+  has "$NUI/run/repeater.log" "upgrade hold ignored"
+}
+
+t_resume_from_saved_mode_without_flag() {
+  connect_home
+  rep stop >/dev/null                              # as after a reboot: stock hotspot, no flag
+  ok stock_up
+  ok [ ! -f "$NUI/run/repeater.on" ]
+  rep reconcile >/dev/null
+  ok session_up
+  has "$NUI/run/repeater/result" "code=ok"
+  eq "$(st mode)" wifi_backup "mode"
+}
+
+t_no_resume_in_4g_mode() {
+  connect_home
+  eq "$(rep request mode 4g)" switching "3604 answer"; wait_idle
+  eq "$(st mode)" 4g "mode"
+  ok stock_up
+  rep reconcile >/dev/null
+  ok stock_up
+}
+
+t_reconcile_removes_orphan_flag() {
+  touch "$NUI/run/repeater.on"
+  rep reconcile >/dev/null
+  ok [ ! -f "$NUI/run/repeater.on" ]
+}
+
+t_reset_button_returns_to_stock() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  rm "$W/mificonfig.json"
+  rep ensure --once; wait_idle
+  ok [ ! -f "$NUI/run/repeater.on" ]
+  no chain_hooked filter nui_nocell FORWARD       # the one case where Wi-Fi only ends on cellular
+  ok [ ! -f "$NUI/wifi/wpa_supplicant.conf" ]
+  eq "$(st mode)" "" "saved mode deleted"
+}
+
+t_recovery_pending_then_verified() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/vendor_dead"                           # the stock hotspot does not come back in time
+  eq "$(join HomeNet wrong-horse wifi_backup)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "recovery=pending"
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  ok [ ! -f "$NUI/run/repeater.on" ]               # R2c is reserved: the flag is gone regardless
+  eq "$(rep status | sed -n 's/^recovery=//p')" pending "3605 recovery"
+  rm "$W/vendor_dead"
+  rep reconcile >/dev/null
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "recovery=verified"
+}
+
+t_recovery_fails_after_three_passes() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/vendor_dead"
+  join HomeNet wrong-horse wifi_backup >/dev/null; wait_idle
+  rep reconcile >/dev/null; rep reconcile >/dev/null
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  rep reconcile >/dev/null
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "recovery=failed"
+}
+
+t_hotspot_security_refused() {
+  sed -i 's/"WIFIencrypt":4/"WIFIencrypt":0/' "$W/mificonfig.json"
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  has "$NUI/run/repeater/result" "code=hotspot_security_unsupported step=2"
+  hasnt "$W/calls.log" "^am broadcast"
+  ok stock_up
+}
+
+t_busy_while_switching() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/am_block"
+  join HomeNet correct-horse wifi_backup >/dev/null
+  DL_LOCK=1; export DL_LOCK
+  eq "$(rep request mode 4g)" busy "second request while the radio lock is held"
+  unset DL_LOCK
+  rm -f "$W/am_block"; wait_idle
+}
+
+t_watchdog_backup_falls_back_after_three_ladders() {
+  connect_home
+  rm "$W/ping_ok"
+  PROBE_MISSES=1 DL_LADDER1=1 DL_LADDER2=2; export PROBE_MISSES DL_LADDER1 DL_LADDER2
+  rep ensure --once; rep ensure --once; rep ensure --once
+  unset PROBE_MISSES DL_LADDER1 DL_LADDER2
+  wait_idle
+  has "$NUI/run/repeater/result" "code=fallback_4g"
+  ok stock_up
+  eq "$(st mode)" wifi_backup "mode kept"
+  has "$NUI/run/watchdog.last" "event=fallback_4g"
+}
+
+t_watchdog_wifi_only_never_falls_back() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  rm "$W/ping_ok"
+  PROBE_MISSES=1 DL_LADDER1=1 DL_LADDER2=2; export PROBE_MISSES DL_LADDER1 DL_LADDER2
+  rep ensure --once; rep ensure --once; rep ensure --once; rep ensure --once
+  unset PROBE_MISSES DL_LADDER1 DL_LADDER2
+  wait_idle
+  ok [ -f "$NUI/run/repeater.on" ]                 # still our hotspot (clients: no internet by design)
+  ok chain_hooked filter nui_nocell FORWARD
+  has "$W/routes100" "unreachable default"
+  hasnt "$NUI/run/repeater/result" "fallback_4g"
+}
+
+t_forget_in_use_returns_to_4g() {
+  connect_home
+  eq "$(rep request forget HomeNet)" switching "3603 answer"; wait_idle
+  eq "$(st mode)" 4g "mode"
+  ok stock_up
+  hasnt "$NUI/wifi/wpa_supplicant.conf" "ssid=$HOME_HX"
+}
+
+t_mkprofile_never_stores_plain_password() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/am_block"
+  join HomeNet correct-horse wifi_backup >/dev/null
+  has "$NUI/wifi/candidate.conf" "^	psk=[0-9a-f]\{64\}$"
+  hasnt "$NUI/wifi/candidate.conf" "#psk"
+  has "$NUI/wifi/candidate.conf" "^	ssid=$HOME_HX$"
+  eq "$(stat -c %a "$NUI/wifi/candidate.conf")" 600 "candidate mode"
+  rm -f "$W/am_block"; wait_idle
+}
+
+t_scan_parses_and_marks_security() {
+  eq "$(rep scan)" unavailable "scan with the repeater off"
+  connect_home
+  cp "$T_ROOT/nui-api/tests/fixtures/iw-scan.txt" "$W/scan.txt"
+  rep scan > "$W/scan.out"
+  has "$W/scan.out" "^$(hex 'Home "Net"')	-62	2437	wpa2$"
+  has "$W/scan.out" "^$(hex Five)	-70	5180	wpa3$"
+  has "$W/scan.out" "^$(hex Corp)	-80	2412	enterprise$"
+  has "$W/scan.out" "^$(hex Cafe)	-50	2462	open$"
+  has "$NUI/run/scan.last" "$(hex Cafe)"
+}
+
+t_handoff_check() {
+  eq "$(rep handoff-check)" ok "stock device"
+  connect_home
+  no rep handoff-check
+  tok=$(rep hold); rep stop --token "$tok" >/dev/null
+  eq "$(rep handoff-check)" ok "after the installer's stop"
+  rm "$W/ui_ok"
+  eq "$(rep handoff-check)" "stock hotspot not verified" "a tether with a dead UI is not verified"
+}
+
+t_bad_input_rejected() {
+  eq "$(printf 'short\n' | rep request join 0 wifi_backup HomeNet)" error:bad_network "password under 8 chars"
+  eq "$(printf 'longenough\n' | rep request join 0 wifi_backup 012345678901234567890123456789012)" error:bad_network "SSID over 32 bytes"
+  eq "$(rep request mode bogus)" error:bad_mode "bad mode"
+  eq "$(rep request mode wifi)" error:no_network "Wi-Fi mode without a network"
+}
+
+for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
+         t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
+         t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
+         t_guard_repairs_and_respects_want t_renewal_no_free_subnet_stops t_renewal_with_free_subnet_moves_lan \
+         t_hold_refuses_manual_actions t_stale_hold_is_ignored t_resume_from_saved_mode_without_flag t_no_resume_in_4g_mode \
+         t_reconcile_removes_orphan_flag t_reset_button_returns_to_stock t_recovery_pending_then_verified \
+         t_recovery_fails_after_three_passes t_hotspot_security_refused t_busy_while_switching \
+         t_watchdog_backup_falls_back_after_three_ladders t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
+         t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_bad_input_rejected; do
+  case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
+done
+echo
+echo "repeater.sh: $TPASS passed, $TFAIL failed  (fake device worlds kept in $T_RUNDIR)"
+[ "$TFAIL" = 0 ]

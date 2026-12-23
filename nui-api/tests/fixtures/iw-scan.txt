@@ -1,0 +1,22 @@
+BSS aa:bb:cc:dd:ee:ff(on wlan1)
+	freq: 2437
+	signal: -62.00 dBm
+	SSID: Home "Net"
+	RSN:	 * Version: 1
+		 * Authentication suites: PSK
+BSS 11:22:33:44:55:66(on wlan1)
+	freq: 5180
+	signal: -70.00 dBm
+	SSID: Five
+	RSN:	 * Version: 1
+		 * Authentication suites: SAE
+BSS 11:22:33:44:55:67(on wlan1)
+	freq: 2412
+	signal: -80.00 dBm
+	SSID: Corp
+	RSN:	 * Version: 1
+		 * Authentication suites: IEEE 802.1X
+BSS 11:22:33:44:55:68(on wlan1)
+	freq: 2462
+	signal: -50.00 dBm
+	SSID: Cafe

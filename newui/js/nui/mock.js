@@ -10,11 +10,16 @@
  *   reject    every write returns flag "0" (rejected save)
  *   noacl     stock firmware only: funcNo 3001–3005 unknown
  *   stale     everything works for 15 s, then the hotspot stops answering
+ *   norepeater  the Wi-Fi repeater isn't installed (3605 repeater_installed:false)
+ *
+ * Wi-Fi repeater (3601–3605): starts on "4G only" with nothing saved. In the scan list, "HomeNet"
+ * joins with the password "correct-horse" (anything else: wrong password, rolled back), "Cafe-Free"
+ * is open, and "Weak-Signal" accepts any 8+ character password at -78 dBm.
  */
 (function (W) {
   'use strict';
   var K = 'nui_mock_state';
-  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale'];
+  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale', 'norepeater'];
 
   function base() {
     return {
@@ -137,8 +142,90 @@
     }
   }
 
+  /* ---- Wi-Fi repeater mock (3601–3605): same reply shapes as nui-api; state per tab ---- */
+  var KR = 'nui_mock_rep';
+  var NETS = [
+    { ssid: 'HomeNet', signal: -58, channel: 6, security: 'wpa2', supported: true, reason: '', pw: 'correct-horse', lan: '192.168.1' },
+    { ssid: 'Cafe-Free', signal: -66, channel: 11, security: 'open', supported: true, reason: '', pw: '', lan: '10.20.0' },
+    { ssid: 'Weak-Signal', signal: -78, channel: 1, security: 'wpa2', supported: true, reason: '', pw: '*', lan: '192.168.100' },
+    { ssid: 'Office-5G', signal: -61, channel: 36, security: 'wpa2', supported: false, reason: '5 GHz' },
+    { ssid: 'Corp-Secure', signal: -70, channel: 6, security: 'enterprise', supported: false, reason: 'Enterprise (802.1X)' }
+  ];
+  function rload() { try { var j = sessionStorage.getItem(KR); if (j) return JSON.parse(j); } catch (e) {} return { mode: '4g', network: null, saved: [], result: '', pendingUntil: 0, pending: null, lan: '192.168.100' }; }
+  function rsave(r) { try { sessionStorage.setItem(KR, JSON.stringify(r)); } catch (e) {} }
+  function rerr(msg, extra) { var e = new Error(msg); e.api = true; e.reply = Object.assign({ flag: '0', error_info: msg }, extra || {}); return e; }
+  function rnow() { return Math.floor(Date.now() / 1000); }
+  function repeater(fn, q) {
+    var r = rload(), now = Date.now();
+    if (r.pending && now >= r.pendingUntil) {      // the background transaction finishes
+      var p = r.pending; r.pending = null;
+      if (p.kind === 'join') {
+        var n = NETS.filter(function (x) { return x.ssid === p.ssid; })[0];
+        var ok = n && n.supported && (n.pw === '*' ? (p.password || '').length >= 8 : (n.pw || '') === (p.password || ''));
+        if (ok) {
+          r.mode = p.mode; r.network = n.ssid; if (r.saved.indexOf(n.ssid) < 0) r.saved.push(n.ssid);
+          r.lan = n.lan === '192.168.100' ? '192.168.101' : '192.168.100'; r.result = 'code=ok at=' + rnow();
+        } else {
+          r.result = 'code=' + (n ? 'wrong_password' : 'network_not_found') + ' step=7 restored=' + (r.network && r.mode !== '4g' ? 'prev' : 'stock') + ' recovery=verified at=' + rnow();
+        }
+      } else if (p.kind === 'mode') {
+        r.mode = p.mode; if (p.mode === '4g') r.lan = '192.168.100'; r.result = 'code=ok mode=' + p.mode + ' at=' + rnow();
+      } else if (p.kind === 'forget') {
+        r.mode = '4g'; r.network = null; r.saved = r.saved.filter(function (x) { return x !== p.ssid; }); r.lan = '192.168.100'; r.result = 'code=ok forgot at=' + rnow();
+      }
+    }
+    var busy = !!r.pending;
+    function accept(p) { if (r.holdErr) throw rerr('An update is being installed', { busy_upgrade: true }); if (busy) throw rerr('A switch is in progress. Try again in a moment.', { busy: true }); r.pending = p; r.pendingUntil = now + 2500; rsave(r); return { state: 'switching' }; }
+    var out;
+    switch (fn) {
+      case 3605: {
+        var act = r.network && r.mode !== '4g' && !r.pending && !r.down ? 'wifi' : (r.mode === 'wifi' ? 'none' : '4g');
+        var cur = NETS.filter(function (x) { return x.ssid === r.network; })[0];
+        out = { repeater_installed: true, mode: r.mode, mode_pending: r.pending ? (r.pending.mode || '') : '', active: act,
+          network: r.network, up_ssid: act === 'wifi' ? r.network : null, up_signal: act === 'wifi' && cur ? cur.signal : null,
+          up_ip: act === 'wifi' ? (cur.lan === '192.168.100' ? '192.168.100.77' : cur.lan + '.57') : '', up_gateway: act === 'wifi' ? cur.lan + '.1' : '',
+          up_channel: act === 'wifi' ? cur.channel : null, hotspot_channel: act === 'wifi' ? cur.channel : 11,
+          lan_address: r.lan + '.1', result: r.result, recovery: r.result ? 'verified' : '', hold: false,
+          guard_last: '', watchdog_last: '', clients: 4, backoff_next: null };
+        break;
+      }
+      case 3601:
+        out = { available: !!(r.network && r.mode !== '4g'), networks: NETS.map(function (n) { return { ssid: n.ssid, signal: n.signal, channel: n.channel, security: n.security, supported: n.supported, reason: n.reason }; }) };
+        out.available = true;   // mock: scanning always works, so the flows can be exercised from 4G only
+        break;
+      case 3602:
+        if (!q.ssid || String(q.ssid).length > 32) throw rerr('bad ssid');
+        if (q.password && (q.password.length < 8 || q.password.length > 63)) throw rerr('Password must be 8 to 63 characters');
+        out = accept({ kind: 'join', ssid: q.ssid, password: q.password, mode: q.mode || (r.mode === '4g' ? 'wifi_backup' : r.mode) });
+        break;
+      case 3603:
+        if (r.network === q.ssid && r.mode !== '4g') out = accept({ kind: 'forget', ssid: q.ssid });
+        else { r.saved = r.saved.filter(function (x) { return x !== q.ssid; }); if (r.network === q.ssid) r.network = null; out = { state: 'done' }; }
+        break;
+      case 3604:
+        if (['4g', 'wifi', 'wifi_backup'].indexOf(q.mode) < 0) throw rerr('bad mode');
+        if (q.mode === r.mode) { out = { state: 'done' }; break; }
+        if (q.mode !== '4g' && !r.network) throw rerr('no_network');
+        out = accept({ kind: 'mode', mode: q.mode });
+        break;
+    }
+    rsave(r);
+    return out;
+  }
+
   /* Sidecar (funcNo 3000+) mock. 3501 battery: a plausible discharge over the last 6 h. */
   function side(fn, params) {
+    if (fn >= 3601 && fn <= 3605) {
+      return new Promise(function (resolve, reject) {
+        setTimeout(function () {
+          if (scenario() === 'norepeater') {
+            if (fn === 3605) return resolve({ repeater_installed: false });
+            return reject(rerr('Repeater not installed', { unavailable: true }));
+          }
+          try { resolve(repeater(fn, params || {})); } catch (e) { reject(e); }
+        }, fn === 3601 ? 900 : 150);
+      });
+    }
     if (fn >= 3001 && fn <= 3005) {  // access control: the stock-mock state machine, same timing, errors propagate
       var q = { funcNo: fn }; for (var k2 in (params || {})) q[k2] = params[k2];
       return W.NUI_MOCK.handle(q).then(function (r) { return (r && r.results && r.results[0]) || {}; });
@@ -167,7 +254,7 @@
   W.NUI_MOCK = {
     SCENARIOS: SCENARIOS,
     sms: side,
-    reset: function () { try { sessionStorage.removeItem(K); } catch (e) {} },
+    reset: function () { try { sessionStorage.removeItem(K); sessionStorage.removeItem(KR); } catch (e) {} },
     handle: function (q) {
       return new Promise(function (resolve, reject) {
         setTimeout(function () {

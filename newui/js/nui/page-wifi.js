@@ -38,7 +38,10 @@
         '<label class="field"><span>' + esc(t('Network name (SSID)')) + ' <span class="counter" id="ssidCnt"></span></span><input class="inp" id="ssid" maxlength="32" autocapitalize="none" spellcheck="false" value="' + esc(w.ssid || '') + '"><small id="ssidHint"></small></label>' +
         '<dl class="kv" style="margin-bottom:14px"><dt>' + esc(t('Status')) + '</dt><dd>' + esc(off ? t('Off') : t('On')) + '</dd><dd></dd>' +
         '<dt>' + esc(t('Max devices')) + '</dt><dd>' + esc(w.maxSta || '—') + '</dd><dd></dd>' +
-        '<dt>MAC</dt><dd class="mono">' + esc(w.mac || '—') + '</dd><dd></dd></dl>' +
+        '<dt>MAC</dt><dd class="mono">' + esc(w.mac || '—') + '</dd><dd></dd>' +
+        (NUI.repeater && NUI.repeater.active === 'wifi' ? '<dt>' + esc(t('Channel')) + '</dt><dd>' + esc(NUI.repeater.hotspot_channel || '—') + '</dd><dd class="act"><span class="locked" id="chLocked">' + U.icon('lock') + esc(t('Set by uplink')) + '</span></dd>' : '') +
+        '</dl>' +
+        (NUI.repeater && NUI.repeater.active === 'wifi' ? '<p class="muted small" style="margin:-4px 0 14px">' + esc(t('One radio serves both the uplink and this hotspot, so they share a channel. Change it on that network\'s router, or switch to 4G only on the Internet source page.')) + '</p>' : '') +
         '<div class="row end"><button type="button" class="btn" id="saveName" disabled>' + esc(t('Save name')) + '</button></div>';
       var ssid = $('#ssid', view);
       ssid.oninput = function () { checkSsid(); };

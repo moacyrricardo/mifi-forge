@@ -39,6 +39,14 @@
         a += '<div class="alert warn">' + U.icon('alert') + '<div class="grow"><b>' + esc(t('You\'re using the default admin password')) + '</b>' +
           esc(t('Anyone on your Wi-Fi could sign in here. Change it now.')) + '</div><a class="btn sm" href="#password">' + esc(t('Change')) + '</a></div>';
       }
+      var rp = NUI.repeater;
+      if (rp && rp.repeater_installed) {
+        var viaWifi = rp.active === 'wifi';
+        a += '<div class="src-line" id="srcStrip">' + U.icon(viaWifi ? 'wifi' : rp.active === 'none' ? 'wifioff' : 'signal') + '<div class="grow"><b>' +
+          esc(viaWifi ? t('Internet via Wi-Fi · {s}', { s: rp.up_ssid || rp.network || '' }) : rp.active === 'none' ? t('No internet: Wi-Fi uplink down (Wi-Fi only)') : t('Internet via 4G')) + '</b>' +
+          '<small>' + esc(rp.mode === 'wifi_backup' ? t('Wi-Fi, 4G backup') : rp.mode === 'wifi' ? t('Wi-Fi only') : t('4G only')) + '</small></div>' +
+          '<a class="btn ghost sm" href="#uplink">' + esc(t('Change')) + '</a></div>';
+      }
       $('#alerts', view).innerHTML = a;
       $('#cards', view).classList.toggle('stale-dim', !!(r && stale));
 

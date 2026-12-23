@@ -5,7 +5,7 @@
 //   node tools/smoke.mjs                 # runs all flows, writes screenshots to tools/.shots/
 //   CHROME=/usr/bin/chromium node tools/smoke.mjs
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ const profile = mkdtempSync(join(tmpdir(), 'nui-smoke-'));
 const chrome = spawn(CHROME, ['--headless', '--disable-gpu', '--hide-scrollbars', `--remote-debugging-port=${PORT}`,
   `--user-data-dir=${profile}`, '--allow-file-access-from-files', 'about:blank'], { stdio: 'ignore' });
 
-let ws, id = 0; const pending = new Map(); const errors = [];
+let ws, id = 0; const pending = new Map(); const errors = []; const eventHandlers = [];
 async function connect() {
   for (let i = 0; i < 50; i++) {
     try {
@@ -36,6 +36,7 @@ async function connect() {
   ws.addEventListener('message', (m) => {
     const d = JSON.parse(m.data);
     if (d.id && pending.has(d.id)) { pending.get(d.id)(d); pending.delete(d.id); }
+    if (d.method) eventHandlers.forEach((h) => h(d));
     if (d.method === 'Runtime.exceptionThrown') errors.push(d.params.exceptionDetails.exception?.description || d.params.exceptionDetails.text);
     if (d.method === 'Runtime.consoleAPICalled' && d.params.type === 'error') errors.push(d.params.args.map((a) => a.value || a.description).join(' '));
   });
@@ -276,6 +277,128 @@ await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-b
     await shot('live-devices-375');
     await js('location.hash="sim"'); await until(has('Absent'), 6000);
   } finally { srv.kill(); dev.kill(); }
+});
+
+/* ---------------- Wi-Fi repeater: Internet source page (spec 001 §5), mock transport ---------------- */
+const repState = (patch) => js(`(function(){var r=JSON.parse(sessionStorage.getItem('nui_mock_rep')||'null')||{mode:'4g',network:null,saved:[],result:'',pendingUntil:0,pending:null,lan:'192.168.100'};
+  Object.assign(r, ${JSON.stringify(patch)}); sessionStorage.setItem('nui_mock_rep', JSON.stringify(r)); return true})()`);
+async function joinFromScan(ssid, pw) {
+  await click('#scanBtn'); await until(`!!document.querySelector('#scanList')`, 8000, 'scan list');
+  const i = await js(`[...document.querySelectorAll('[data-net]')].findIndex(function(e){return e.innerText.indexOf(${JSON.stringify(ssid)})>=0})`);
+  if (i < 0) throw new Error('no row for ' + ssid);
+  await click(`[data-net="${i}"]`); await until('document.querySelector(".modal")', 3000, 'join modal');
+  if (pw != null) await type('#jPw', pw);
+  await modalOk();
+}
+await step('Internet source: hidden when the repeater is not installed', async () => {
+  await size(1280, 900); await login('norepeater');
+  await js('sessionStorage.removeItem("nui_mock_rep");true'); await sleep(1500);
+  if (await js('!!document.querySelector(\'#side [data-r="uplink"]\')')) throw new Error('nav shows Internet source');
+  await js('location.hash="home"'); await sleep(800);
+  if (await js('!!document.querySelector("#srcStrip")')) throw new Error('source strip shown without the repeater');
+});
+await step('Internet source: nav entry, three modes, scan marks unsupported networks', async () => {
+  await login('normal'); await js('sessionStorage.removeItem("nui_mock_rep");true'); await js('NUI.pollRepeater()');
+  await until('!!document.querySelector(\'#side [data-r="uplink"]\')', 6000, 'nav entry');
+  await js('location.hash="uplink"');
+  await until(has('Not connected to any Wi-Fi network'), 6000);
+  const n = await js('document.querySelectorAll("[data-mode]").length'); if (n !== 3) throw new Error('modes: ' + n);
+  await click('#scanBtn'); await until(has('HomeNet') + '&&' + has('Office-5G'), 8000, 'scan results');
+  if (!(await js('[...document.querySelectorAll(".li.net.off")].some(function(e){return /5 GHz/.test(e.innerText)})'))) throw new Error('5 GHz not marked unsupported');
+  if (!(await js('[...document.querySelectorAll(".li.net.off")].some(function(e){return /Enterprise/.test(e.innerText)})'))) throw new Error('enterprise not marked');
+  await shot('uplink-scan-1280');
+});
+await step('Internet source: picking Wi-Fi without a network asks for one first', async () => {
+  await click('[data-mode="wifi"]'); await until(has('Pick a Wi-Fi network to use first'), 4000);
+  if (await js('!!document.querySelector(".modal")')) throw new Error('modal opened without a network');
+});
+await step('Internet source: join warns the page may move, wrong password is rolled back and explained', async () => {
+  await click('#scanBtn'); await until(`!!document.querySelector('#scanList')`, 8000);
+  const i = await js(`[...document.querySelectorAll('[data-net]')].findIndex(function(e){return e.innerText.indexOf('HomeNet')>=0})`);
+  await click(`[data-net="${i}"]`); await until('document.querySelector(".modal")', 3000);
+  if (!(await js(`document.querySelector('.modal').innerText.indexOf('192.168.101.1')>=0`))) throw new Error('no LAN-move warning before the switch');
+  await type('#jPw', 'not-the-password'); await modalOk();
+  await until('!!document.querySelector(".busy")', 4000, 'switching overlay');
+  await until('!document.querySelector(".busy")', 20000, 'switch finished');
+  await until(`!!document.querySelector('#lastResult') && document.querySelector('#lastResult').innerText.indexOf('Wrong password')>=0`, 6000, 'explained rollback');
+  if (!(await js(has('back on its own internet source')))) throw new Error('did not say how it was recovered');
+  await shot('uplink-wrong-pw-1280');
+});
+await step('Internet source: short password is refused in the form', async () => {
+  await click('#scanBtn'); await until(`!!document.querySelector('#scanList')`, 8000);
+  await click('[data-net="0"]'); await until('document.querySelector(".modal")', 3000);
+  await type('#jPw', 'short'); await modalOk(); await sleep(300);
+  if (!(await js('!!document.querySelector(".modal") && document.querySelector("#jPw").classList.contains("bad")'))) throw new Error('short password accepted');
+  await click('.modal [data-x]');
+});
+await step('Internet source: correct password connects; signal, uplink details, channel set by uplink', async () => {
+  await joinFromScan('HomeNet', 'correct-horse');
+  await until('!document.querySelector(".busy")', 20000, 'switch finished');
+  await until(has('Connected to “HomeNet”'), 6000, 'connected toast');
+  await until('!!document.querySelector("#upSignal")', 6000, 'signal shown');
+  if (!(await js(has('Set by uplink')))) throw new Error('hotspot channel not shown as set by uplink');
+  if (await js('!!document.querySelector("#weakWarn")')) throw new Error('weak warning at -58 dBm');
+  await shot('uplink-connected-1280');
+  await js('NUI.pollRepeater()'); await js('location.hash="wifi"');
+  await until('!!document.querySelector("#chLocked")', 6000, 'Wi-Fi page: channel set by uplink');
+  await js('location.hash="home"'); await until(`!!document.querySelector('#srcStrip') && ${has('Internet via Wi-Fi · HomeNet')}`, 6000, 'home source strip');
+});
+await step('Internet source: weak uplink signal warns below -70 dBm', async () => {
+  await js('location.hash="uplink"'); await until('!!document.querySelector("#scanBtn")', 6000);
+  await joinFromScan('Weak-Signal', 'anything-goes');
+  await until('!document.querySelector(".busy")', 20000);
+  await until('!!document.querySelector("#weakWarn")', 6000, 'weak-signal warning');
+});
+await step('Internet source: Wi-Fi only without an uplink says clients have no internet by design', async () => {
+  await repState({ mode: 'wifi', network: 'HomeNet', pending: null, down: true });
+  await js('location.hash="home"'); await sleep(300); await js('location.hash="uplink"');
+  await until('!!document.querySelector("#noUplink")', 6000, 'no-uplink alert');
+  if (!(await js(has('by design')))) throw new Error('missing "by design"');
+  if (!(await js('!!document.querySelector("#noUplink [data-mode-go]")'))) throw new Error('no mode switch offered');
+  await shot('uplink-wifi-only-down-375');
+});
+await step('Internet source: an update in progress blocks switches with a clear message', async () => {
+  await repState({ down: false, holdErr: true });
+  await click('[data-mode="4g"]'); await until('document.querySelector(".modal")', 3000); await modalOk();
+  await until(has('An update is being installed'), 6000);
+  await repState({ holdErr: false });
+});
+await step('Internet source: no horizontal scroll at 320px', async () => {
+  await size(320, 700); await js('location.hash="home"'); await sleep(300); await js('location.hash="uplink"'); await sleep(1500);
+  const w = await js('document.documentElement.scrollWidth'); if (w > 320) throw new Error('scrollWidth ' + w);
+  await shot('p320-uplink'); await size(1280, 900);
+});
+await step('api.js: every possible LAN address counts as the device', async () => {
+  const r = await js(`['192.168.100.1','192.168.101.1','192.168.104.1','192.168.110.1','192.168.111.1','192.168.99.1','10.0.0.1','127.0.0.1'].map(function(h){return NUI_API.isDeviceHost(h)}).join()`);
+  if (r !== 'true,true,true,true,false,false,false,false') throw new Error(r);
+});
+await step('api.js: no mock fallback at a moved device address (192.168.104.1, /ajax refused)', async () => {
+  // Serve the UI at http://192.168.104.1/ from the working tree through DevTools Fetch interception;
+  // every /ajax and sidecar request is refused, as if the hotspot had stopped answering.
+  const seen = [];
+  const handler = async (d) => {
+    if (d.method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = d.params; const u = new URL(request.url); seen.push(request.method + ' ' + u.port + u.pathname);
+    const f = join(ROOT, u.pathname === '/' ? 'index.html' : u.pathname.slice(1));
+    if (request.method === 'GET' && u.port === '' && existsSync(f)) {
+      const ct = f.endsWith('.js') ? 'application/javascript' : f.endsWith('.css') ? 'text/css' : 'text/html';
+      await send('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: ct }], body: readFileSync(f).toString('base64') });
+    } else await send('Fetch.failRequest', { requestId, errorReason: 'ConnectionRefused' });
+  };
+  eventHandlers.push(handler);
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://192.168.104.1*' }] });
+  try {
+    await send('Page.navigate', { url: 'http://192.168.104.1/index.html?mock=off' }); await sleep(1500);
+    await js('sessionStorage.clear();true');
+    await send('Page.navigate', { url: 'http://192.168.104.1/index.html' }); await sleep(1200);
+    await type('#u', 'admin'); await type('#p', 'admin'); await click('#go'); await sleep(3500);
+    if (await js('!!sessionStorage.getItem("nui_mock")')) throw new Error('switched to mock data at a device address');
+    if (await js('!!document.querySelector(".demo-bar")')) throw new Error('demo bar shown at a device address');
+    if (!seen.some((x) => /POST .*\/ajax/.test(x))) throw new Error('no /ajax attempt seen: ' + seen.join(', '));
+    await shot('device-104-no-mock');
+  } finally {
+    await send('Fetch.disable'); eventHandlers.splice(eventHandlers.indexOf(handler), 1);
+  }
 });
 
 if (errors.length) { fail++; console.log('  ✗ page errors:\n     ' + [...new Set(errors)].join('\n     ')); }

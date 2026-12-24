@@ -217,6 +217,7 @@ echo "am $*" >> "$W/calls.log"
 while [ -f "$W/am_block" ]; do sleep 0.1; done
 case "$*" in
   *"--ez on true"*)   # the patched vendor app stands aside: hotspot down through Android, driver unloaded
+    [ -f "$W/ap_orphan" ] && exit 0   # as on the MF800 after a netd restart: Android no longer owns that hostapd
     for p in $(cat "$W/procs/hostapd" 2>/dev/null); do [ -d "$W/proc/$p" ] && ! grep -q nui-hostapd "$W/proc/$p/cmdline" 2>/dev/null && mv "$W/proc/$p" "$W/dead/$p"; done
     : > "$W/modules"; rm -f "$W/con_mode" "$W/tethered"; "$W/stubs/_ifdel" wlan0 p2p0 ;;
   *"--ez on false"*)  # HandleBindCommand: the stock hotspot comes back
@@ -235,6 +236,8 @@ echo "ndc $*" >> "$W/calls.log"
 case "$*" in
   "tether interface list") [ -f "$W/tethered" ] && echo "111 0 br0"; echo "200 0 Interface list completed" ;;
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
+  "softap stopap") for p in $(cat "$W/procs/hostapd" 2>/dev/null); do [ -d "$W/proc/$p" ] && ! grep -q nui-hostapd "$W/proc/$p/cmdline" 2>/dev/null && mv "$W/proc/$p" "$W/dead/$p"; done
+                   rm -f "$W/tethered"; echo "214 0 Ok" ;;
   "softap startap") "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
                     echo "214 0 Ok" ;;
 esac

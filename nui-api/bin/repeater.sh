@@ -451,6 +451,7 @@ wait_for() { # wait_for <seconds> <command...>
   while :; do "$@" && return 0; [ "$(now)" -ge "$t" ] && return 1; bb sleep "$POLL"; done
 }
 no_stock_radio() { ! netd_hostapd && ! driver_loaded; }
+no_netd_hostapd() { ! netd_hostapd; }
 wpa_state() { "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 status 2>/dev/null | bb sed -n "s/^$1=//p"; }
 wpa_done() {
   bb grep -q 'WRONG_KEY\|4-Way Handshake failed' "$RUN/wpa.log" 2>/dev/null && { echo wrong_password > "$ST/fail"; return 0; }
@@ -467,7 +468,13 @@ step() {
     3) rules add boundary && group_ok boundary || fail_code boundary_failed ;;
     4) bb touch "$FLAG" && bb chmod 644 "$FLAG"
        "$AM" broadcast -a com.mififorge.REPEATER --ez on true >/dev/null 2>&1
-       wait_for "$DL_4" no_stock_radio || fail_code vendor_did_not_release ;;
+       # After a recovery that had to restart the stock AP through netd (ap_unstick), Android no longer
+       # owns that hostapd and setWifiApEnabled(false) leaves it running (observed on the MF800). So after
+       # half the deadline, stop it through netd and unload the driver ourselves.
+       wait_for $((DL_4 / 2)) no_stock_radio || {
+         log "step 4: stock AP still up after the broadcast: stopping it through netd (ndc softap stopap)"
+         "$NDC" softap stopap >/dev/null 2>&1; wait_for 3 no_netd_hostapd; "$RMMOD" wlan >/dev/null 2>&1
+         wait_for $((DL_4 - DL_4 / 2)) no_stock_radio; } || fail_code vendor_did_not_release ;;
     4p) # active-to-active: stop only the old uplink and its routing; driver, wlan0 (__ap), wlan1 and the chains stay
        stop_our_hostapd; rules del session; restore_dns
        "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"

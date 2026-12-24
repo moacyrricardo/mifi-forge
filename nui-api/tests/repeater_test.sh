@@ -549,6 +549,15 @@ t_stuck_stock_ap_is_restarted_through_netd() {
   eq "$(rep stock-check)" ok "stock verified after the netd restart"
 }
 
+t_step4_stops_an_orphaned_stock_ap_through_netd() {
+  # after a netd restart Android no longer owns the stock hostapd, so on=true leaves it up
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  touch "$W/ap_orphan"
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  has "$W/calls.log" "^ndc softap stopap"
+  ok [ "$(rep status | sed -n 's/^mode=//p')" = wifi_backup ]
+}
+
 t_guard_repair_timeout_fails_closed() {
   # S5: the repair itself times out, pass after pass: retry, then fail closed (wlan1 down), report, lift
   connect_home
@@ -646,7 +655,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
          t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
-         t_stuck_stock_ap_is_restarted_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
+         t_stuck_stock_ap_is_restarted_through_netd t_step4_stops_an_orphaned_stock_ap_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done

@@ -667,6 +667,42 @@ t_stop_rollback_without_ui() {
   eq "$(rep handoff-check --rollback)" ok "rollback precondition"
 }
 
+supervise() { # one pass of heal.sh's supervision, with the guard and the watchdog loop already alive
+  "$S/_spawn" guard "sh -c repeater-guard-loop" > "$NUI/run/guard.pid"
+  "$S/_spawn" ensure "/system/bin/sh /data/local/nui/bin/repeater.sh ensure" > "$NUI/run/ensure.pid"
+  "$REAL_BB" sh "$T_ROOT/nui-api/bin/repeater-supervise.sh" "$@"
+}
+t_supervisor_reconciles_a_dead_transaction() {
+  # S3: a transaction killed after step 4 leaves a non-empty journal; ensure leaves that to reconcile,
+  # which the supervisor used to start only at boot or for recovery/commit: hotspot down until a reboot
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=after5; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -s "$NUI/run/repeater/journal" ]
+  ok [ -f "$NUI/run/repeater.on" ]
+  no stock_up
+  rep ensure --once; no stock_up                   # the watchdog leaves it alone
+  supervise                                        # a 60 s pass, not the boot one
+  n=0; while [ ! -f "$NUI/run/reconcile.pid" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done
+  ok [ -f "$NUI/run/reconcile.pid" ]
+  sleep 0.5; wait_idle
+  ok stock_up
+  ok [ ! -s "$NUI/run/repeater/journal" ]
+  has "$NUI/run/repeater/result" "code=interrupted"
+}
+
+t_supervisor_leaves_a_live_transaction_alone() {
+  echo "step 4" > "$NUI/run/repeater/journal"
+  ( flock 9; sleep 3 ) 9>"$NUI/run/repeater.lock" &   # a live holder: a transaction in flight
+  sleep 0.3
+  supervise
+  sleep 0.5
+  ok [ ! -f "$NUI/run/reconcile.pid" ]
+  ok [ -s "$NUI/run/repeater/journal" ]
+  wait
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -681,7 +717,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
          t_stuck_stock_ap_is_restarted_through_netd t_step4_stops_an_orphaned_stock_ap_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours \
-         t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui; do
+         t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui \
+         t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

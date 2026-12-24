@@ -1055,7 +1055,9 @@ binaries non-executable and the saved-network file world-readable. Required chan
   60 s loop itself therefore never blocks on the radio lock, a recovery (up to 245 s) or a resume
   (up to 345 s), and the ≤ 65 s supervision bound holds at all times. At boot, `reconcile` is
   started once. On later passes it is started again if `run/repeater/recovery` or
-  `run/repeater/commit` exists, and `ensure` on every pass.
+  `run/repeater/commit` exists, or if the journal is not empty while nobody holds the radio lock
+  (a non-blocking `flock` try: a transaction that died mid-way, which `ensure` leaves to
+  `reconcile`), and `ensure` on every pass.
 - **Sidecar bind follows the LAN (R2·D4):** start `httpd` on `<lan>.1:8088`, where `<lan>` comes from
   `run/repeater/lan` (default `192.168.100`), instead of the fixed `192.168.100.1:8088`
   (`nui-api/heal.sh:24`). The "already listening" check compares the **address and port**

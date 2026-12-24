@@ -714,6 +714,7 @@ txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
       [ "$e" = reset ] && reset_guard      # the reset button: recover first, then hand everything back
       return 1
     fi
+    crash_point "after$s"
   done
   commit
 }

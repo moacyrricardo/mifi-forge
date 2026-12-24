@@ -398,7 +398,10 @@ write_hostapd_conf() {
   # SELinux keeps hostapd out of /data/local: the config lives in /data/misc/wifi, system:wifi 660.
   bb chown 1000:1010 "$f.tmp" 2>/dev/null; bb chmod 660 "$f.tmp"; bb mv -f "$f.tmp" "$f"
 }
-hostapd_enabled() { "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'; }
+# hostapd -B only daemonizes after the interface is set up, and it creates its control socket while
+# doing so: our live hostapd plus that socket means the AP is up. The MF800's stock hostapd_cli never
+# reported state=ENABLED for it (observed 2026-12-24), so "status" is only a fallback.
+hostapd_enabled() { [ -S "$WIFIDIR/nui-hostapd/wlan0" ] || "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'; }
 # A killed hostapd leaves its control socket behind, and the next hostapd then refuses to start
 # ("ctrl_iface exists and seems to be in use", observed on the MF800): remove it on stop, and a stale
 # one (no hostapd of ours running) before every start.

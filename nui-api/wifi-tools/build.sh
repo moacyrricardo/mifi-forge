@@ -112,6 +112,13 @@ cp "$IWD/iw" "$OUT/iw"
 # --- wpa_supplicant, wpa_cli, wpa_passphrase ---
 fetch "$WPA_URL" "$WPA_SHA" "wpa_supplicant-$WPA_VER.tar.gz"
 WD="$CACHE/wpa_supplicant-$WPA_VER"; [ -d "$WD" ] || tar -C "$CACHE" -xzf "$CACHE/wpa_supplicant-$WPA_VER.tar.gz"
+# wpa_passphrase 2.11 exits when stdin isn't a terminal (tcgetattr fails), so repeater.sh couldn't
+# pipe the password in and would have to put it on the command line, which spec 001 forbids
+# (observed on the device, 2026-12-24). Patch: when there is no terminal, treat echo as off and read
+# stdin anyway. Idempotent: the pattern only matches the unpatched line.
+WPP="$WD/wpa_supplicant/wpa_passphrase.c"
+sed -i 's/if (tcgetattr(STDIN_FILENO, &term) < 0) {/if (tcgetattr(STDIN_FILENO, \&term) < 0 \&\& (memset(\&term, 0, sizeof(term)), 0)) {/' "$WPP"
+grep -q 'memset(&term, 0, sizeof(term))' "$WPP" || die "wpa_passphrase.c: the no-tty patch did not apply"
 cp wpa_supplicant.config "$WD/wpa_supplicant/.config"
 make -C "$WD/wpa_supplicant" clean >/dev/null 2>&1 || true
 # CFLAGS/LDFLAGS through the ENVIRONMENT, not the make command line: on the command line they

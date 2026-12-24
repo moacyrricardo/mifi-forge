@@ -523,7 +523,7 @@ t_pending_after_interrupted_transition_does_not_resume() {
   ok session_up
 }
 
-t_r2c_removes_flag_first_even_if_rmmod_hangs() {
+t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs() {
   connect_home
   touch "$W/rmmod_hang"
   B_R2C=4; export B_R2C                            # rmmod gets 1 s of the slice and uses all of it
@@ -531,8 +531,10 @@ t_r2c_removes_flag_first_even_if_rmmod_hangs() {
   unset B_R2C
   ok [ ! -f "$NUI/run/repeater.on" ]
   has "$W/calls.log" "^rmmod wlan"
-  hasnt "$W/calls.log" "rmmod with the flag still present"
-  ok stock_up                                      # the broadcast still followed, in the same slice
+  # the driver is unloaded while the flag still holds the vendor guard back (observed on the MF800:
+  # flag first lets the guard start the stock AP on our driver, and Android then sticks in ApEnabledState)
+  has "$W/calls.log" "rmmod with the flag still present"
+  ok stock_up                                      # the hung rmmod timed out, the flag went, the broadcast followed
 }
 
 t_guard_repair_timeout_fails_closed() {
@@ -631,7 +633,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
-         t_pending_after_interrupted_transition_does_not_resume t_r2c_removes_flag_first_even_if_rmmod_hangs \
+         t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
          t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac

@@ -348,7 +348,9 @@ block_for_mode() { # nui_nocell follows the committed (or given) mode
 }
 
 # ---------------------------------------------------------------- profiles (wpa_supplicant format, SSID as hex)
-conf_header() { printf 'ctrl_interface=%s\np2p_disabled=1\nupdate_config=0\n' "$WPA_CTRL"; }
+# No p2p_disabled: our wpa_supplicant is built without CONFIG_P2P, which makes that line a parse error
+# that rejects the whole file (observed on the device, 2026-12-24).
+conf_header() { printf 'ctrl_interface=%s\nupdate_config=0\n' "$WPA_CTRL"; }
 # mkprofile <out> <hidden 0|1> <ssid>   (password on stdin; empty = open network)
 mkprofile() {
   out=$1; hid=$2; ssid=$3
@@ -545,14 +547,18 @@ stage() {
   esac
 }
 run_stage() { bb timeout "$1" $SH_CMD "$SELF" __stage "$2" 8>&- 9>&-; }
-# r2 [todo...]: the stock fallback. R2c is reserved, and its FIRST action is the flag delete (a file
-# delete, outside any timeout), so the radio is the vendor's even if rmmod then eats the whole slice.
+# r2 [todo...]: the stock fallback. R2c is reserved: rmmod runs under its own hard timeout, THEN the
+# flag delete (a file delete, outside any timeout), then the broadcast. The flag must not go before
+# rmmod: on the MF800, deleting it lets the vendor guard start the stock hotspot on top of our
+# client-mode driver, rmmod then pulls the driver from under it, and Android stays in ApEnabledState
+# with no hostapd and never retries (observed 2026-12-24). The rmmod timeout still leaves the flag
+# delete inside the slice, so the radio always ends up the vendor's.
 r2() {
   todo=""
   run_stage "$B_R2A" R2a || todo="$todo r2a"
   run_stage "$B_R2B" R2b || todo="$todo r2b"
-  del "$FLAG"                                   # R2c, first: always completes
-  run_stage $((B_R2C - 3)) rmmod || todo="$todo rmmod"
+  run_stage $((B_R2C - 3)) rmmod || todo="$todo rmmod"   # R2c: bounded, so the flag delete below always runs
+  del "$FLAG"
   run_stage 3 bcast
   has_if wlan1 || rules del boundary            # only once wlan1 is gone does the boundary come down
   echo "$todo"
@@ -681,10 +687,10 @@ reconcile_body() {
   if [ -f "$ST/recovery" ]; then
     todo=$(bb sed -n 's/^todo=//p' "$ST/recovery"); att=$(bb sed -n 's/^attempts=//p' "$ST/recovery")
     left=""
-    del "$FLAG"                                   # first, as in R2c
-    for a in $todo; do
+    for a in $todo; do                            # unload our driver before the flag goes, as in R2c
       case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
     done
+    del "$FLAG"
     stock_verified || { run_stage 3 bcast; wait_for "$B_R3" stock_verified; }
     if stock_verified; then
       del "$ST/recovery"; [ -z "$left" ] && rules del boundary

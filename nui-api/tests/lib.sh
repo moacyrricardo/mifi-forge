@@ -281,7 +281,8 @@ alive=""; for p in $(cat "$W/procs/wpa_supplicant" 2>/dev/null); do [ -d "$W/pro
 case "$c" in
   status) [ -n "$alive" ] || exit 1; echo "wpa_state=$(cat "$W/wpa/state")"; echo "freq=$(cat "$W/wpa/freq" 2>/dev/null)"
           echo "ssid=$(cat "$W/wpa/ssid" | sed 's/../\\x&/g' | xargs -0 printf '%b')" ;;
-  terminate) [ -n "$alive" ] && mv "$W/proc/$alive" "$W/dead/$alive" ;;
+  terminate) [ -f "$W/wpa_slow_stop" ] && sleep "$(cat "$W/wpa_slow_stop")"   # a slow teardown (step 4')
+             [ -n "$alive" ] && mv "$W/proc/$alive" "$W/dead/$alive" ;;
   signal_poll) echo "RSSI=-62" ;;
 esac
 exit 0

@@ -82,6 +82,18 @@ t_active_to_active_restores_prev() {
   eq "$(grep -c '^insmod' "$W/calls.log")" 1 "insmod count"
 }
 
+t_step4p_gets_its_own_deadline() {
+  # PR #4 review S8: step 4' looked up DL_4p (unset, so 5 s) instead of DL_4P (15 s). A teardown of
+  # the old uplink that takes 7 s must not time out when switching networks while repeating.
+  connect_home
+  add_ap OtherNet other-pass "192.168.2.50 255.255.255.0 192.168.2.1 192.168.2.1"
+  echo 7 > "$W/wpa_slow_stop"
+  eq "$(join OtherNet other-pass -)" switching "switch answer"; wait_idle
+  rm -f "$W/wpa_slow_stop"
+  has "$NUI/run/repeater/result" "code=ok"
+  eq "$(st network)" "$(hex OtherNet)" "switched"
+}
+
 t_crash_before_commit_rolls_back() {
   add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
   REPEATER_CRASH_AT=commit_before; export REPEATER_CRASH_AT
@@ -854,7 +866,7 @@ t_r3_is_bounded_by_its_budget() {
   rm "$W/ndc_hang"
 }
 
-for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
+for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
          t_guard_repairs_and_respects_want t_renewal_no_free_subnet_stops t_renewal_with_free_subnet_moves_lan \

@@ -570,7 +570,7 @@ restore_dns() { [ -f "$ST/dns.saved" ] && { s=$(rd "$ST/dns.saved"); [ -n "$s" ]
 run_step() {
   [ -f "$MIFICONFIG" ] || { echo reset > "$ST/fail"; return 1; }
   [ -f "$GFC" ] && { echo guard_failclosed > "$ST/fail"; return 1; }   # the guard can't keep the rules: no radio changes
-  eval "d=\${DL_$1:-5}"
+  k=$(echo "$1" | bb tr a-z A-Z); eval "d=\${DL_$k:-5}"   # step "4p" -> DL_4P (the key was case-sensitive: 5 s instead of 15)
   left=$(( FWD_END - $(now) )); [ "$left" -lt "$d" ] && d=$left
   [ "$d" -gt 0 ] || { echo forward_deadline > "$ST/fail"; return 1; }
   jadd "step $1"

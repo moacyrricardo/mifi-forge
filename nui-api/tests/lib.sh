@@ -127,7 +127,8 @@ X
 #!/bin/sh
 case "$1" in
   pidof|wget|ping|nslookup|udhcpc|kill|netstat|pgrep|httpd) a=$1; shift; exec "$W/stubs/bb-$a" "$@" ;;
-  flock) shift; exec flock "$@" ;;   # Debian/Ubuntu busybox has no flock applet; util-linux takes the same "flock [-n] FD"
+  flock) shift; exec flock "$@" ;;
+  brctl) echo "brctl $*" >> "$W/calls.log"; [ "$2 $3 $4" = "addif br0 wlan0" ] && [ -n "$("$W/stubs/bb-pidof" hostapd)" ] && touch "$W/tethered"; exit 0 ;;   # Debian/Ubuntu busybox has no flock applet; util-linux takes the same "flock [-n] FD"
 esac
 exec "$REAL_BB" "$@"
 X
@@ -220,6 +221,9 @@ case "$*" in
     : > "$W/modules"; rm -f "$W/con_mode" "$W/tethered"; "$W/stubs/_ifdel" wlan0 p2p0 ;;
   *"--ez on false"*)  # HandleBindCommand: the stock hotspot comes back
     [ -f "$W/vendor_dead" ] && exit 0
+    if [ -f "$W/ap_stuck" ]; then  # as on the MF800: Android loads the driver but hostapd never starts
+      echo "wlan 1 0" > "$W/modules"; echo 1 > "$W/con_mode"; mkdir -p "$W/net/wlan0"; echo AP > "$W/net/wlan0/type"; exit 0
+    fi
     echo "wlan 1 0" > "$W/modules"; echo 1 > "$W/con_mode"; mkdir -p "$W/net/wlan0"; echo AP > "$W/net/wlan0/type"
     "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
     touch "$W/tethered" ;;
@@ -231,6 +235,8 @@ echo "ndc $*" >> "$W/calls.log"
 case "$*" in
   "tether interface list") [ -f "$W/tethered" ] && echo "111 0 br0"; echo "200 0 Interface list completed" ;;
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
+  "softap startap") "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
+                    echo "214 0 Ok" ;;
 esac
 exit 0
 X

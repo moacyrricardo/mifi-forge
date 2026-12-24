@@ -537,6 +537,18 @@ t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs() {
   ok stock_up                                      # the hung rmmod timed out, the flag went, the broadcast followed
 }
 
+t_stuck_stock_ap_is_restarted_through_netd() {
+  # observed on the MF800: after our driver, Android stays in ApEnabledState with no hostapd; the
+  # broadcast does nothing, so recovery restarts the AP through netd and re-bridges wlan0
+  connect_home
+  touch "$W/ap_stuck"
+  rep stop >/dev/null
+  has "$W/calls.log" "^ndc softap startap"
+  has "$W/calls.log" "brctl addif br0 wlan0"
+  ok stock_up
+  eq "$(rep stock-check)" ok "stock verified after the netd restart"
+}
+
 t_guard_repair_timeout_fails_closed() {
   # S5: the repair itself times out, pass after pass: retry, then fail closed (wlan1 down), report, lift
   connect_home
@@ -634,7 +646,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
          t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
-         t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
+         t_stuck_stock_ap_is_restarted_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done

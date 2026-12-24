@@ -451,7 +451,7 @@ wait_for() { # wait_for <seconds> <command...>
   while :; do "$@" && return 0; [ "$(now)" -ge "$t" ] && return 1; bb sleep "$POLL"; done
 }
 no_stock_radio() { ! netd_hostapd && ! driver_loaded; }
-wpa_state() { "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 status 2>/dev/null | bb sed -n "s/^$1=//p"; }
+wpa_state() { "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 status 2>/dev/null | bb sed -n "s/^$1=//p"; }
 wpa_done() {
   bb grep -q 'WRONG_KEY\|4-Way Handshake failed' "$RUN/wpa.log" 2>/dev/null && { echo wrong_password > "$ST/fail"; return 0; }
   [ "$(wpa_state wpa_state)" = COMPLETED ]
@@ -470,7 +470,7 @@ step() {
        wait_for "$DL_4" no_stock_radio || fail_code vendor_did_not_release ;;
     4p) # active-to-active: stop only the old uplink and its routing; driver, wlan0 (__ap), wlan1 and the chains stay
        stop_our_hostapd; rules del session; restore_dns
-       "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
+       "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
        killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease" "$ST/lease.pending"; "$IP" -4 addr flush dev wlan1 2>/dev/null; return 0 ;;
     5) "$INSMOD" "$WLAN_KO" >/dev/null 2>&1; wait_for 5 client_driver || fail_code driver_not_client_mode ;;
     6) # AP conversion only on an existing, managed wlan0 with con_mode=0. p2p0 is NEVER retyped (kernel crash).
@@ -526,7 +526,7 @@ stage() {
   case "$1" in
     R1tear) rules del session; restore_dns; stop_our_hostapd
             killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease"; "$IP" -4 addr flush dev wlan1 2>/dev/null
-            "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid" ;;
+            "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid" ;;
     R1) bb timeout "$B_R1_TEAR" $SH_CMD "$SELF" __stage R1tear 8>&- 9>&-
         bb awk '/^--- profile/{p=1;next} p' "$ST/prev" > "$ST/prev.conf"; bb chmod 600 "$ST/prev.conf"
         export TXN_CONF="$ST/prev.conf" REQ_MODE=$(bb sed -n 's/^mode=//p' "$ST/prev")
@@ -537,7 +537,7 @@ stage() {
         for s in 10 11 12; do run_step "$s" || exit 1; done ;;
     R2a) stop_our_hostapd; rules del session; restore_dns
          killpidfile "$ST/udhcpc.pid" USR2; del "$ST/lease" "$ST/lease.pending"
-         "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
+         "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"
          has_if wlan1 && "$IP" -4 addr flush dev wlan1 2>/dev/null; return 0 ;;
     R2b) [ "$(lan)" = "$LAN_DEFAULT" ] && [ "$(br0_lan)" = "$LAN_DEFAULT" ] && return 0
          lan_move "$LAN_DEFAULT" ;;
@@ -563,11 +563,23 @@ r2() {
   has_if wlan1 || rules del boundary            # only once wlan1 is gone does the boundary come down
   echo "$todo"
 }
+# ap_unstick: on the MF800, after our driver was loaded and unloaded, Android can stay in
+# ApEnabledState with no hostapd and never retry (observed 2026-12-24), so neither the broadcast nor
+# the vendor guard brings the stock AP back. If netd's hostapd is missing, restart it through netd and
+# put wlan0 back into the tethered bridge, which is what Android's tethering would have done.
+ap_unstick() {
+  netd_hostapd && return 0
+  log "stock AP missing after the broadcast: restarting it through netd (ndc softap startap)"
+  "$NDC" softap startap >/dev/null 2>&1
+  wait_for 5 netd_hostapd
+  bb brctl addif br0 wlan0 >/dev/null 2>&1
+  return 0
+}
 # r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile. In
 # reconcile's terminal pass (NO_RECOVERY_FILE=1) no new recovery file is written and the outcome is
 # "failed", so a later write can never turn a failed recovery back into "pending".
 r3() {
-  if wait_for "$B_R3" stock_verified; then
+  if wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; then
     del "$ST/recovery"; echo verified
   elif [ "${NO_RECOVERY_FILE:-0}" = 1 ]; then
     echo failed
@@ -691,7 +703,7 @@ reconcile_body() {
       case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
     done
     del "$FLAG"
-    stock_verified || { run_stage 3 bcast; wait_for "$B_R3" stock_verified; }
+    stock_verified || { run_stage 3 bcast; wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; }
     if stock_verified; then
       del "$ST/recovery"; [ -z "$left" ] && rules del boundary
       bb sed -i 's/recovery=pending/recovery=verified/' "$ST/result" 2>/dev/null
@@ -834,12 +846,12 @@ probe_ok() { set -- $(rd "$ST/lease"); [ -n "$4" ] && bb ping -c 1 -W 2 -I wlan1
 ladder() { # one recovery ladder; 0 = uplink back
   [ -f "$GFC" ] && { log "watchdog: the rule guard has failed closed: not bringing the uplink back"; return 1; }
   log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
-  "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
+  "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
   p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
   wait_for "$DL_LADDER1" probe_ok && return 0
   log "watchdog: ladder step 2 (restart the uplink, hotspot stays up)"
   oldch=$(rd "$ST/channel")
-  "$WPA_CLI" -p "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"; killpidfile "$ST/udhcpc.pid" USR2
+  "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"; killpidfile "$ST/udhcpc.pid" USR2
   bb timeout "$DL_LADDER2" $SH_CMD "$SELF" __ladder2 8>&- 9>&- || return 1
   if [ "$(rd "$ST/channel")" != "$oldch" ]; then
     log "watchdog: upstream moved to channel $(rd "$ST/channel"): restarting our hostapd"
@@ -961,7 +973,7 @@ status_body() {
     set -- $(rd "$ST/lease")
     echo "up_ip=$1"; echo "up_gateway=$4"; echo "up_channel=$(rd "$ST/channel")"
     echo "up_ssid=$(hexof "$(wpa_state ssid | bb head -1)")"
-    echo "up_signal=$("$WPA_CLI" -p "$WPA_CTRL" -i wlan1 signal_poll 2>/dev/null | bb sed -n 's/^RSSI=//p')"
+    echo "up_signal=$("$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 signal_poll 2>/dev/null | bb sed -n 's/^RSSI=//p')"
     echo "hotspot_channel=$(rd "$ST/channel")"
   else
     echo "hotspot_channel=$(jsonv WIFIchannel)"

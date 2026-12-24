@@ -1,5 +1,5 @@
 Status: done · Branch: moacyrricardo/spec-001-wifi-repeater-impl
-PR: #2 (stacked on #1) · Hardware acceptance checks: pending (not yet run on the device)
+PR: #2 (stacked on #1) · Hardware: first real join works (2026-12-24); the rest of the acceptance checklist is pending
 
 # 001 — Wi-Fi repeater (Wi-Fi uplink) mode
 
@@ -1184,11 +1184,15 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
 
 ## Implementation Notes
 
-Built on `moacyrricardo/spec-001-wifi-repeater-impl` (PR #2, stacked on the spec's PR #1). **The hardware
-acceptance checks are still pending:** nothing has run on the MF800 yet. Every "Check on hardware" and
-"To verify while building" item above is open, listed as a checklist in PR #2 and to be run with the
-owner's OK. Everything below was verified on a PC: shell tests against a stubbed device, CGI tests, the
-patcher on a synthetic smali fixture, and the headless UI smoke test on mock data.
+Built on `moacyrricardo/spec-001-wifi-repeater-impl` (PR #2, stacked on the spec's PR #1). It was first
+verified on a PC (shell tests against a stubbed device, CGI tests, the patcher on a synthetic smali
+fixture, the headless UI smoke test on mock data). Then **two hardware sessions on the MF800
+(2026-12-23/24)** installed it and ran the first real join to completion. They found 15 bugs the PC tests
+couldn't see; all are fixed, and the stubs now behave like the device at each of those points (see
+"Hardware findings" below). **Most of the acceptance checklist is still open**, listed in PR #2 and to be
+run with the owner's OK. Still open: isolation probes, the cellular block's counters, commit-point
+crashes and reboots, guard contention, LAN-move renewal, the watchdog ladder and the fall back to 4G,
+the reset button, `install.sh`/`uninstall.sh` end to end, client browsing end to end, and a long run.
 
 ### How the implementation differed from the spec
 
@@ -1207,7 +1211,9 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
   example `code=wrong_password step=7 restored=prev recovery=verified`). The UI turns it into sentences.
 - **Recovery skips the radio when it was never touched:** a failure at steps 2–3 only undoes the rules; it
   sends no broadcast that would restart the stock hotspot. `stop` and the R2 path are otherwise as specified.
-  R2c deletes the flag first, outside any timeout, so the delete always happens.
+  R2c runs `rmmod` under its own hard timeout **first**, then deletes the flag (outside any timeout,
+  so it always happens within the slice), then broadcasts. This reverses the S3 follow-up's
+  "flag first", which on the device let the vendor guard start the stock AP on top of our driver.
 - **Renewals:** any renewed lease that *changed* (not only an overlapping one) goes to `lease.pending` and
   through the renewal transaction, so table 100 and the `dnsmasq` upstreams are always rebuilt from it.
 - **3601 while the repeater is off** answers "not available" (allowed by the spec). The UI then offers manual
@@ -1248,9 +1254,9 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
 - **Follow-ups to PR #1's round-5 review (S3, S5, S10)**, made on this branch after the first finish:
   - **S3:** pending and failed `reconcile` passes end without the resume path; `recovery.failed` (boot id)
     blocks automatic resume until a user action or reboot, and `3605` reports `resume_blocked`; the
-    terminal pass no longer overwrites the failed `result`; R2c (and `reconcile` step 4) remove the flag
-    first; R1's verification is its own probe, not "stock verified"; the extra `reconcile` time is
-    stated as approximate.
+    terminal pass no longer overwrites the failed `result`; R1's verification is its own probe, not
+    "stock verified"; the extra `reconcile` time is stated as approximate. (Its "remove the flag first"
+    was reversed on hardware; see R2c above.)
   - **S5:** a guard pass that can't complete is retried every pass; after 2 in a row the guard fails closed
     without iptables (`wlan1` down while the boundary is wanted, `ip rule 89 iif br0 unreachable` while
     `nui_nocell` is), refuses switches and ladders, reports `guard_state` in `3605`, and lifts it on the
@@ -1268,13 +1274,81 @@ patcher on a synthetic smali fixture, and the headless UI smoke test on mock dat
 - **Not done:** step 13's "run `heal.sh` if the vendor service was restarted". No transaction restarts the
   vendor service, so it never applies. Hotspot settings changes while repeating remain a Known Gap.
 
-### Risks to settle on hardware
+### Hardware findings (sessions 1–2, 2026-12-23/24)
 
-- One guard pass (about 15 `iptables -C` calls) must fit in its 1 s critical section. If the device is slower,
-  split the pass into one critical section per chain.
-- The spec's "to verify while building" items are all unverified: `xt_owner`, `dnsmasq`'s uid, `ndc tether`
-  re-ranging DHCP, the vendor rewriting `mificonfig.json`, `netd` flushing `mangle`/`filter`, and `hostapd`
-  accepting `ssid2=`.
+**Verified on the MF800:**
+- The patcher on the real stock APK (MD5 and anchors). The update installs as `/data/app` at versionCode
+  1001 and **survives a reboot**. With no flag it behaves exactly like stock.
+- `on=true` with the flag: the hotspot stops and the driver unloads within 5 s, and nothing restarts it for
+  75 s (several vendor-guard cycles). `on=false` without the flag: the stock hotspot is back within 5 s.
+- "To verify while building": `xt_owner` is present, `dnsmasq` runs as UID 9999, `mangle PREROUTING` is
+  usable, busybox has `flock` and `timeout`, `/data/local` is 751, and **`hostapd` accepts `ssid2=`**.
+  There is no `iptables-restore`, which doesn't matter because chains are hooked in last.
+- **First join:** *Wi-Fi with 4G backup* on CamelotDevices committed in about 20 s (`result=ok`).
+  - Uplink: 192.168.68.148, gateway 192.168.68.1, channel 9, −66 dBm.
+  - Our `hostapd` serves the hotspot on `wlan0`, with table 100, the rules and both boundary copies in
+    place.
+  - `3605` reports `active=wifi`.
+  - Client DNS through the hotspot's `dnsmasq` resolved over the uplink.
+- Failed attempts recovered to a verified stock hotspot without a reboot once the fixes below were in.
+
+**Bugs found on the device and fixed** (each with a stub change so the host tests model it):
+1. **The stock tether is `br0`**, with `wlan0` and `rndis0` as members; `wlan0` is never in
+   `ndc tether interface list`. `tethered()` now requires `br0` tethered and `wlan0` enslaved to it.
+2. **No `printf`** in Android 4.4's `mksh` or `/system/bin`: a `printf()` shim routes it through busybox.
+3. **`wpa_passphrase` 2.11 exits without a terminal**, so the password couldn't be piped in.
+   `wifi-tools/build.sh` patches one line, so that without a tty echo counts as off and stdin is read.
+4. **`p2p_disabled=1` is a parse error** for our non-P2P `wpa_supplicant`, and it rejected the whole
+   profile. It is no longer written.
+5. **`wpa_cli` needs `-s`**: by default it binds its reply socket in `/tmp`, which Android lacks. Every
+   call now passes `-s <ctrl dir>`.
+6. **The driver sets `con_mode=1` as soon as `wlan0` is retyped to AP.** So `con_mode` can't tell our
+   session from the stock AP:
+   - `session_running` never saw a live session;
+   - R2c's `rmmod` skipped the unload, so Android's own driver load then failed ("Failed to load driver
+     for softap") and the stock AP got stuck in `ApEnabledState` with no `hostapd`.
+
+   New `our_radio()` (driver loaded and `wlan1` present) replaces it, and `rmmod` unloads whenever the
+   flag is up or `wlan1` exists.
+7. **R2c order:** unload before deleting the flag (see above).
+8. **Our `hostapd` runs as the wifi user (UID 1010)** and can't write a pid file into the root-only
+   `run/repeater/`. With no pid file, `ap_up` never passed and recovery never killed it, and the orphan
+   held `wlan0`. It is now found and stopped by its `nui-hostapd.conf` command line, and `-P` is
+   dropped.
+9. **The vendor `hostapd` ignores `ctrl_interface`** ("ctrl_iface not configured!"), so there is no
+   socket and `hostapd_cli` can't reach it. The AP counts as up when `wlan0` is in `br0` in AP mode,
+   with the socket and `hostapd_cli status` as fallbacks. Consequence: in repeater mode the access-control
+   deauth (`acl.sh` → `hostapd_cli deauthenticate`) can't reach our `hostapd`. The iptables MAC block
+   still applies, but an already-connected blocked device isn't kicked off the Wi-Fi.
+10. **A stale control-socket path** from a killed `hostapd` blocked the next start. It is removed on stop
+    and before step 10.
+11. **A stock AP restarted outside Android:** after our driver had been used, Android may not restart the
+    stock AP at all. Recovery (`ap_unstick`) then kills stale stock `hostapd` processes, loads the driver
+    if missing, runs `ndc softap startap` and re-bridges `wlan0`. Step 4 stops such an orphaned stock AP
+    with `ndc softap stopap` + `rmmod` when `on=true` doesn't.
+12. **`ip route` prints two spaces** in `unreachable default  metric 1000`, so the guard re-added that
+    route every 2 s. `route_ok` now squeezes spaces before comparing.
+13. Step 10's `wait_for` was as long as the step's own timeout, so the outer timeout sometimes hid the
+    real failure code. It now ends 3 s earlier.
+14. `wifi-tools/build.sh` had dropped `-D_GNU_SOURCE`, which libnl-tiny's headers need with musl (seen
+    on the first real build).
+15. `apktool` 3.0.3 has no `--force-manifest`, and with `-r` `versionInfo` is never applied. New
+    `axml-versioncode.py` sets versionCode in the binary manifest before signing (seen on the first real
+    build).
+
+**Other observations:**
+- **The vendor app logs the hotspot password in plain text** to logcat (`WifiApController:
+  setWifiApConfig <ssid> <enc> <password>`). That's stock behaviour, readable by anyone with adb.
+- **4G had no data connection** during the session (network type `Unknown`), so the fall back to 4G and
+  the cellular counters were not tested.
+- Pushed APKs must be readable by others (644): with 600, the non-root package checker fails with
+  `INSTALL_FAILED_INVALID_APK`.
+- `adb shell` with piped input runs in a pseudo-terminal and echoes stdin. Pass secrets through a 600
+  file on the device instead.
+
+**Still to measure:** whether one guard pass (about 15 `iptables -C` calls) fits its 1 s critical
+section; `ndc tether` re-ranging DHCP and the vendor rewriting `mificonfig.json` (needs a LAN move);
+`netd` flushing `mangle`/`filter`.
 
 ### Change division
 
@@ -1282,4 +1356,7 @@ No `CONTRIBUTING.md`, so the global conventions apply: the status flip came firs
 commit (tools build → patcher → engine → sidecar → `heal.sh` → `install.sh` → `uninstall.sh` → `api.js` →
 UI → test runner → eval fixes), each pushed as written, with tests landing next to the code they cover.
 The whole change is one PR stacked on the spec PR. There is no separate pre-PR: the only enabling change
-(`api.js` host/fallback) is its own commit before the UI commit.
+(`api.js` host/fallback) is its own commit before the UI commit. After the first finish, the round-5
+follow-ups (one commit per finding) and the hardware-session fixes (one commit per bug or tightly coupled
+pair, each with its test-stub change) landed as further commits on the same branch. This final commit
+only updates this spec.

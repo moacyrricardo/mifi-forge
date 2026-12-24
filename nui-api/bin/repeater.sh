@@ -168,6 +168,10 @@ ui_ok() { http_ok "http://$(lan).1/" && http_ok "http://$(lan).1:8088/cgi-bin/ap
 stock_verified() { netd_hostapd && tethered && ui_ok; }
 stock_handoff() { netd_hostapd && stock_driver && tethered && [ ! -f "$FLAG" ] && [ ! -s "$ST/journal" ]; }
 session_running() { [ -f "$FLAG" ] && our_wpa && our_hostapd && our_radio; }
+# Our hotspot and radio are up but the uplink process is gone, e.g. a ladder restart failed because the
+# upstream router is off: the uplink is down, not "not running" (that branch waited for the stock AP and
+# never counted ladders, so Wi-Fi with 4G backup never fell back to 4G).
+session_partial() { [ -f "$FLAG" ] && our_hostapd && our_radio && ! our_wpa && [ ! -s "$ST/journal" ]; }
 own_state() { session_running && [ ! -s "$ST/journal" ]; }
 ours_present() { our_wpa || our_hostapd || has_if wlan1 || pid_of_file "$ST/udhcpc.pid" >/dev/null || bb grep -q '^session ' "$WANT" 2>/dev/null; }
 
@@ -953,10 +957,12 @@ bg_body() { # background continuation; the radio lock is the inherited fd 9
 probe_ok() { set -- $(rd "$ST/lease"); [ -n "$4" ] && bb ping -c 1 -W 2 -I wlan1 "$4" >/dev/null 2>&1; }
 ladder() { # one recovery ladder; 0 = uplink back
   [ -f "$GFC" ] && { log "watchdog: the rule guard has failed closed: not bringing the uplink back"; return 1; }
-  log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
-  "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
-  p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
-  wait_for "$DL_LADDER1" probe_ok && return 0
+  if our_wpa; then
+    log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
+    "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
+    p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
+    wait_for "$DL_LADDER1" probe_ok && return 0
+  fi
   log "watchdog: ladder step 2 (restart the uplink, hotspot stays up)"
   oldch=$(rd "$ST/channel")
   "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"; killpidfile "$ST/udhcpc.pid" USR2
@@ -985,12 +991,14 @@ ensure_tick() { # one pass; returns 1 when the loop should end
   if [ -f "$ST/lease.pending" ] && session_running; then
     with_lock -n renewal_txn; return 0
   fi
-  if session_running; then
-    with_lock -n probe_ok; rc=$?
-    [ $rc = 0 ] && { del "$ST/misses"; return 0; }
-    [ $rc = 75 ] && return 0
-    mi=$(( $(rd "$ST/misses" || echo 0) + 1 )); wr "$ST/misses" "$mi"
-    [ "$mi" -lt "$PROBE_MISSES" ] && return 0
+  if session_running || session_partial; then
+    if session_running; then                       # a partial session skips the probe: the uplink is down
+      with_lock -n probe_ok; rc=$?
+      [ $rc = 0 ] && { del "$ST/misses"; return 0; }
+      [ $rc = 75 ] && return 0
+      mi=$(( $(rd "$ST/misses" || echo 0) + 1 )); wr "$ST/misses" "$mi"
+      [ "$mi" -lt "$PROBE_MISSES" ] && return 0
+    fi
     del "$ST/misses"
     with_lock -n ladder; rc=$?
     if [ $rc = 0 ]; then
@@ -1078,7 +1086,7 @@ scan_body() {
 status_body() {
   echo "mode=$(mode)"
   echo "mode_pending=$(rd "$ST/mode.pending")"
-  if session_running; then echo "active=wifi"; elif [ "$(mode)" = wifi ]; then echo "active=none"; else echo "active=4g"; fi
+  if session_running; then echo "active=wifi"; elif session_partial || [ "$(mode)" = wifi ]; then echo "active=none"; else echo "active=4g"; fi
   echo "network=$(rd "$ST/network")"
   if session_running; then
     set -- $(rd "$ST/lease")

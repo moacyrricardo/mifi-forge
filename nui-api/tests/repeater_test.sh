@@ -380,6 +380,24 @@ t_watchdog_backup_falls_back_after_three_ladders() {
   has "$NUI/run/watchdog.last" "event=fallback_4g"
 }
 
+t_watchdog_backup_falls_back_when_the_uplink_cannot_restart() {
+  # PR #4 review S7: ladder step 2 restarts wpa_supplicant; if it can't start (crash, bad state), the
+  # session used to count as "not running": the watchdog waited for the stock AP and never counted
+  # ladders, so Wi-Fi with 4G backup never fell back to 4G. (With the router merely switched off,
+  # wpa_supplicant stays alive scanning and the fallback already worked.)
+  connect_home
+  rm "$W/ping_ok"; touch "$W/wpa_start_fails"
+  PROBE_MISSES=1 DL_LADDER1=1 DL_LADDER2=3 DL_7=2; export PROBE_MISSES DL_LADDER1 DL_LADDER2 DL_7
+  rep ensure --once
+  eq "$(rep status | sed -n 's/^active=//p')" none "uplink down: neither 'wifi' nor stock"
+  rep ensure --once; rep ensure --once; rep ensure --once
+  unset PROBE_MISSES DL_LADDER1 DL_LADDER2 DL_7
+  wait_idle
+  has "$NUI/run/repeater/result" "code=fallback_4g"
+  ok stock_up
+  has "$NUI/run/watchdog.last" "event=fallback_4g"
+}
+
 t_watchdog_wifi_only_never_falls_back() {
   add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
   eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
@@ -873,7 +891,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_st
          t_hold_refuses_manual_actions t_stale_hold_is_ignored t_resume_from_saved_mode_without_flag t_no_resume_in_4g_mode \
          t_reconcile_removes_orphan_flag t_reset_button_returns_to_stock t_recovery_pending_then_verified \
          t_recovery_fails_after_three_passes t_hotspot_security_refused t_busy_while_switching \
-         t_watchdog_backup_falls_back_after_three_ladders t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
+         t_watchdog_backup_falls_back_after_three_ladders t_watchdog_backup_falls_back_when_the_uplink_cannot_restart t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
          t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \

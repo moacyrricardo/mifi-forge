@@ -265,6 +265,7 @@ X
 echo "wpa_supplicant $*" >> "$W/calls.log"
 pf=""; conf=""; lf=""
 while [ $# -gt 0 ]; do case "$1" in -P) pf=$2; shift ;; -c) conf=$2; shift ;; -f) lf=$2; shift ;; esac; shift; done
+[ -f "$W/wpa_start_fails" ] && exit 1   # the uplink process can't start (crash, bad state)
 p=$("$W/stubs/_spawn" wpa_supplicant "wpa_supplicant -i wlan1"); echo "$p" > "$pf"
 s=$(sed -n 's/^[[:space:]]*ssid=//p' "$conf" | head -1); k=$(sed -n 's/^[[:space:]]*psk=//p' "$conf" | head -1)
 echo "$s" > "$W/wpa/ssid"; echo SCANNING > "$W/wpa/state"

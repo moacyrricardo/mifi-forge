@@ -24,6 +24,7 @@ dev() {
     "busybox sha256sum "*" 2>/dev/null") sha256sum "$W/device.apk" ;;
     "busybox sha256sum "*" > $OURS_RECORD.tmp"*) { sha256sum "$W/device.apk"; echo "$*" | sed -n 's/.* echo \([0-9]*\) >>.*/\1/p'; } > "$W/record" ;;
     "rm -f $OURS_RECORD") rm -f "$W/record" ;;
+    "busybox sed -n 2p $OURS_RECORD 2>/dev/null") sed -n 2p "$W/record" 2>/dev/null ;;
   esac
   return 0
 }
@@ -181,10 +182,34 @@ t_install_record_follows_the_package() {
   ok [ ! -f "$W/record" ]
 }
 
+t_flaky_pull_after_install_still_records() {
+  # S10 (PR #4 review): a failed second pull after a successful install left no record, hiding the page.
+  # The APK this PC just installed is recognised by its hash.
+  TMPD="$W/tmpd"; mkdir -p "$TMPD"; PATCH="$T_ROOT/nui-api/mifiservice-patch"
+  mkapk 1001 ours; pkg_set /data/app/com.mifiservice.hello-1.apk 1001
+  cp "$W/device.apk" "$TMPD/MifiService-nui.apk"; OURS_LOCAL="$TMPD/MifiService-nui.apk"
+  touch "$W/pull_fails"
+  ours_refresh
+  eq "$(sed -n 2p "$W/record" 2>/dev/null)" 1001 "record written without a pull"
+  hasnt "$W/install.out" "Couldn't write the install record"
+  unset OURS_LOCAL
+}
+
+t_unreadable_copy_is_unsure() {
+  # S10: an unreadable pulled copy proves nothing: unsure (keep the scripts), not "not ours"
+  TMPD="$W/tmpd"; mkdir -p "$TMPD"; PATCH="$T_ROOT/nui-api/mifiservice-patch"
+  printf 'garbage' > "$W/device.apk"; pkg_set /data/app/com.mifiservice.hello-1.apk 1001
+  no pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1001
+  eq "$OURS_UNSURE" 1 "unsure, not a definite no"
+  echo "rec 1001" > "$W/record"; ours_refresh
+  ok [ -f "$W/record" ]                                           # unsure: the record is left alone
+}
+
 for t in t_fresh_rollback_with_broken_ui t_upgrade_rollback_with_broken_ui t_rollback_after_plain_stop_left_ui_only_recovery \
          t_rollback_refused_reports_truthfully t_rollback_failure_is_reported \
          t_checkpoints_are_named_by_hash_and_kept t_checkpoint_refuses_a_bad_pull \
-         t_only_our_update_is_ours t_install_record_follows_the_package; do
+         t_only_our_update_is_ours t_install_record_follows_the_package \
+         t_flaky_pull_after_install_still_records t_unreadable_copy_is_unsure; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

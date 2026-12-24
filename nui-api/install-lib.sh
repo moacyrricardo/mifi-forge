@@ -28,17 +28,29 @@ pkg_is_ours() {
   rec=$(dev "cat $OURS_RECORD 2>/dev/null" | head -1 | cut -c1-64)
   cur=$(dev "busybox sha256sum $1 2>/dev/null" | head -1 | cut -c1-64)
   [ -n "$cur" ] && [ "$rec" = "$cur" ] && return 0
+  # An APK this PC built or checkpointed is ours by its hash: no second pull needed (a flaky adb pull
+  # after a successful install must not hide the repeater page).
+  if [ -n "$cur" ]; then
+    for f in "${OURS_LOCAL:-}" "${CKPT_DIR:-/nonexistent}"/MifiService-nui-*.apk; do
+      [ -s "$f" ] && [ "$(sha256sum "$f" | cut -c1-64)" = "$cur" ] && return 0
+    done
+  fi
   command -v python3 >/dev/null || { OURS_WHY="no install record matches it, and python3 (to look inside it) is missing"; OURS_UNSURE=1; return 1; }
   f="${TMPD:?}/ours-check.apk"; rm -f "$f"
   adb pull "$1" "$f" >/dev/null 2>&1 || { OURS_WHY="adb pull $1 failed"; OURS_UNSURE=1; return 1; }
   if OURS_WHY=$(python3 "$PATCH/axml-versioncode.py" --ours "$f" "$NUI_VC"); then rm -f "$f"; return 0; fi
-  OURS_WHY=${OURS_WHY#axml-versioncode: }; rm -f "$f"; return 1
+  OURS_WHY=${OURS_WHY#axml-versioncode: }; rm -f "$f"
+  case "$OURS_WHY" in "not a readable APK"*|"") OURS_UNSURE=1 ;; esac   # a bad copy proves nothing: keep the scripts
+  return 1
 }
 # ours_refresh: record the installed update's hash if it is ours, else drop the record (after any package change)
 ours_refresh() {
   local p v; p=$(pkg_path); v=$(pkg_vc)
   if pkg_is_ours "$p" "$v"; then
     dev "busybox sha256sum $p > $OURS_RECORD.tmp && echo $v >> $OURS_RECORD.tmp && busybox chmod 644 $OURS_RECORD.tmp && busybox mv -f $OURS_RECORD.tmp $OURS_RECORD" >/dev/null 2>&1 || true
+    # read it back: without a matching record the UI hides the repeater page
+    [ "$(dev "busybox sed -n 2p $OURS_RECORD 2>/dev/null")" = "$v" ] \
+      || warn "Couldn't write the install record on the device: the Internet source page will stay hidden. Re-run ./install.sh."
   elif [ "$OURS_UNSURE" = 0 ]; then
     dev "rm -f $OURS_RECORD" >/dev/null 2>&1 || true
   fi

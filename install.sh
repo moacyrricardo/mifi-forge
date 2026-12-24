@@ -208,6 +208,7 @@ if [ "$CLASS" != other ]; then
           # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
           if case "$P1" in /data/app/*) [ "$V1" = "$NUI_VC" ];; *) false;; esac && stock_ok_wait 60; then
             REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+            OURS_LOCAL="$TMPD/MifiService-nui.apk"   # ours_refresh recognises it by hash, no second pull
             { ckpt_save "$TMPD/MifiService-nui.apk" && ckpt_mark_good "$CKPT_NUI"; } || warn "Couldn't keep a checkpoint of the new patched app ($CKPT_WHY)."
           else
             rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"

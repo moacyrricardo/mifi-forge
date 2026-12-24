@@ -1,5 +1,5 @@
-Status: done · Branch: moacyrricardo/spec-001-wifi-repeater-impl
-PR: #2 (stacked on #1) · Hardware: first real join works (2026-12-24); the rest of the acceptance checklist is pending
+Status: done · Branch: moacyrricardo/spec-001-wifi-repeater-impl (PR #2, merged) · Fixes: moacyrricardo/spec-001-wifi-repeater-fixes
+Hardware: first real join works (2026-12-24); the post-merge fixes and the rest of the acceptance checklist are not yet run on the device
 
 # 001 — Wi-Fi repeater (Wi-Fi uplink) mode
 
@@ -1268,9 +1268,11 @@ the reset button, `install.sh`/`uninstall.sh` end to end, client browsing end to
 - **3601 while the repeater is off** answers "not available" (allowed by the spec). The UI then offers manual
   entry ("Hidden network…"). Scanning from the stock AP-mode driver or a short-lived `wlan1` is deferred until
   it can be tried on hardware.
-- **`repeater_installed`** = `bin/repeater.sh` present and the vendor package is a `/data/app` update at
-  versionCode ≥ 1000. Android accepts an update to a `/system` app only with the system copy's signer (the
-  AOSP platform test key), so that proves the signer without parsing certificates on the device.
+- **`repeater_installed`** = `bin/repeater.sh` present and the vendor package is **ours**: a `/data/app`
+  update at exactly our versionCode (1001, `NUI_VERSION_CODE` in `mifiservice-patch/build.sh`) whose
+  SHA-256 matches the record `run/mifiservice.sha256` that `install.sh` writes after each run. (The
+  first version accepted any update at versionCode ≥ 1000, which a vendor update could also match;
+  fixed after the post-merge review, S9.)
 - **Hotspot settings** come from `/data/mificonfig.json` (`WIFIssid`, `WIFIpassword`, `WIFIencrypt`,
   `WIFIssidhidden`, `DHCPrangeLow/High`, named after the `MifiConfiguration` fields). `nui-hostapd.conf`
   writes the SSID as `ssid2=<hex>`. SSIDs travel as hex everywhere (saved profiles, `network`, `prev`),
@@ -1306,10 +1308,12 @@ the reset button, `install.sh`/`uninstall.sh` end to end, client browsing end to
     terminal pass no longer overwrites the failed `result`; R1's verification is its own probe, not
     "stock verified"; the extra `reconcile` time is stated as approximate. (Its "remove the flag first"
     was reversed on hardware; see R2c above.)
-  - **S5:** a guard pass that can't complete is retried every pass; after 2 in a row the guard fails closed
+  - **S5:** a guard pass that can't complete is retried every pass; after one (originally two; see the
+    post-merge fixes below) the guard fails closed
     without iptables (`wlan1` down while the boundary is wanted, `ip rule 89 iif br0 unreachable` while
     `nui_nocell` is), refuses switches and ladders, reports `guard_state` in `3605`, and lifts it on the
-    first complete pass. Bounds: ≤ 5 s / ≤ 65 s when the repair completes, ≤ 9 s / ≤ 69 s when it doesn't.
+    first complete pass. Bounds: ≤ 5 s / ≤ 65 s to a repair or to failing closed (the first version
+    allowed ≤ 9 s / ≤ 69 s on the fail-closed path, which contradicted Decisions 5 and 9).
     The guard's own `rules.lock` wait is now 1 s (it was 2 s in the code). Also: recovery from our own
     state always runs R2 if R1 fails, even when the failure came before step 4′ (it used to only undo the
     rules while `wlan1` was still up).
@@ -1399,6 +1403,67 @@ the reset button, `install.sh`/`uninstall.sh` end to end, client browsing end to
 section; `ndc tether` re-ranging DHCP and the vendor rewriting `mificonfig.json` (needs a LAN move);
 `netd` flushing `mangle`/`filter`.
 
+### Post-merge review fixes (branch `moacyrricardo/spec-001-wifi-repeater-fixes`)
+
+A post-merge review of PR #2 (head `ce97450`) raised 9 findings plus two of PR #1's open items. Each one
+was checked against the merged code before it was fixed. One was not a defect: **S7** ("a disconnected
+uplink looks healthy"). The probe pings the router bound to `wlan1`, so a disassociated uplink fails
+it, and the remaining gap, a router that answers while its internet is down, is allowed by this spec.
+The rest were fixed, one commit each:
+
+- **S1 + #1-S10:** rollback no longer depends on the UI.
+  - On an upgrade it doesn't run `stop` again: it already ran under the hold.
+  - On a fresh install it runs `stop --rollback`, which counts "tethered without the UI" as done.
+  - `handoff-check --rollback` is blocked only by a commit or by unfinished radio actions, never by the
+    UI alone.
+  - `ap_unstick` acts only when netd's `hostapd` or the tether is missing, never just because Jetty is
+    down.
+  - `install.sh` reports `rolled back`, `rollback not attempted` or `rollback failed`, after checking the
+    restored package.
+  - The repeater install steps moved to `nui-api/install-lib.sh`, tested by the new
+    `tests/install_test.sh`.
+- **S2:** the upgrade checkpoint is named by SHA-256 (`MifiService-nui-<sha256>.apk`, listed in
+  `SHA256SUMS`, with `LAST_GOOD` naming the last copy seen working). Earlier copies are kept. Each pulled
+  copy is checked with `build.sh --verify-ours`: non-empty, exactly versionCode 1001, the patch's
+  `com.mififorge.REPEATER` marker present, AOSP platform signer. A failed pull or check aborts the
+  repeater upgrade and leaves the package as it is.
+- **S3:** the supervisor also starts `reconcile` when the journal is non-empty and the radio lock is free
+  (a non-blocking `flock`), so a transaction killed mid-way no longer leaves the hotspot down until a
+  reboot. New crash points `after<N>` follow each forward step.
+- **S4:** before the commit point, the candidate is copied to `run/repeater/commit.conf`, and the
+  roll-forward merges that copy, never the live `candidate.conf`. While a commit file exists or the
+  journal is non-empty, 3602/3603/3604 answer `busy`.
+- **S5:** the guard reports "failed closed" only once it has verified it (`wlan1` not UP, rule 89
+  present). Until then it reports `degraded` and retries. ip rule and route repairs count only after
+  `iprule_ok` / `route_ok` confirm them.
+- **S6:** a renewal compares the whole lease, DNS included. A DNS-only change goes through the renewal
+  transaction, which rebuilds `ndc tether dns set`, `dns.cur` and the "to <dns>" rules, and re-addresses
+  `wlan1` only if the address changed.
+- **S8:** a recovery whose stock check passes but has actions left keeps its file as `recovery=cleanup`.
+  3605 then reports `recovery=verified`, `cleanup=<actions>` and `resume_blocked=cleanup_pending`; the
+  next `reconcile` pass finishes the cleanup, and resume waits for it. R3, including `ap_unstick`, runs
+  as one process under a single `B_R3` timeout, and reconcile's verification is bounded the same way, so
+  recovery stays within its budget.
+- **S9:** our vendor-app update is identified exactly (`pkg_is_ours`: versionCode 1001 plus the SHA-256
+  record, or the patch marker in a pulled copy). `install.sh` classification, `uninstall.sh` and the
+  CGI's `repeater_installed` all use it, so removing the add-on can't uninstall an unrelated vendor
+  update.
+- **#1-S5:** the guard fails closed after the **first** incomplete pass (`GUARD_FAILS=1`), so the spec's
+  ≤ 5 s / ≤ 65 s bounds hold for every outcome, and the spec body says so everywhere.
+
+**Behaviour changes from these fixes:**
+- A device installed before them has no `run/mifiservice.sha256`, so the repeater page stays hidden
+  until `install.sh` runs again. That run recognises the app by the patch marker (it needs `python3` on
+  the PC) and writes the record.
+- When nothing confirms the app is ours, `install.sh` skips the repeater with "can't confirm" and keeps
+  the installed scripts.
+- Fail-closed now comes after a single incomplete pass. A spurious trip under `rules.lock` contention is
+  more likely; it lifts on the next complete pass, about 2 s later.
+
+Host tests: patcher 15, `repeater.sh` 55, `install-lib` 9, CGI 30, UI smoke 37. **None of these fixes has
+run on the MF800 yet.** `install.sh`'s full adb flow still isn't tested end to end; its decisions live in
+`install-lib.sh` and are.
+
 ### Change division
 
 No `CONTRIBUTING.md`, so the global conventions apply: the status flip came first, then one concern per
@@ -1407,5 +1472,6 @@ UI → test runner → eval fixes), each pushed as written, with tests landing n
 The whole change is one PR stacked on the spec PR. There is no separate pre-PR: the only enabling change
 (`api.js` host/fallback) is its own commit before the UI commit. After the first finish, the round-5
 follow-ups (one commit per finding) and the hardware-session fixes (one commit per bug or tightly coupled
-pair, each with its test-stub change) landed as further commits on the same branch. This final commit
-only updates this spec.
+pair, each with its test-stub change) landed as further commits on the same branch. The post-merge review
+fixes are a separate branch and PR to `main`: one commit per finding (S1 and #1-S10 together, since they
+share a root cause), each with its tests and any spec-body correction, followed by this spec-only commit.

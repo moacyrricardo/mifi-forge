@@ -145,7 +145,9 @@ has_if() { [ -d "$SYSNET/$1" ]; }
 netd_hostapd() { for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || return 0; done; return 1; }
 our_hostapd() { pid_of_file "$ST/hostapd.pid" >/dev/null; }
 our_wpa() { pid_of_file "$ST/wpa.pid" >/dev/null; }
-tethered() { "$NDC" tether interface list 2>/dev/null | bb grep -qw wlan0; }
+# On the MF800 netd tethers the bridge br0, with wlan0 (and rndis0 for USB) enslaved to it; wlan0
+# itself never appears in the tether list (observed on the device, 2026-12-24).
+tethered() { "$NDC" tether interface list 2>/dev/null | bb grep -qw br0 && "$IP" link show wlan0 2>/dev/null | bb grep -q "master br0"; }
 http_ok() { bb wget -q -T 3 -O /dev/null "$1" 2>/dev/null; }
 ui_ok() { http_ok "http://$(lan).1/" && http_ok "http://$(lan).1:8088/cgi-bin/api"; }
 # "Stock verified" (§3): netd's hostapd, wlan0 tethered, Jetty AND the sidecar answering. Same everywhere.

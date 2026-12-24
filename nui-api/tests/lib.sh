@@ -161,6 +161,9 @@ case "$1 $2" in
   "addr show") [ -f "$W/addr/$4" ] && echo "    inet $(cat "$W/addr/$4") scope global $4"; exit 0 ;;
   "addr flush") rm -f "$W/addr/$4"; exit 0 ;;
   "addr add") echo "$3" > "$W/addr/$5"; exit 0 ;;
+  "link show") [ -d "$W/net/$3" ] || exit 1   # as on the MF800: wlan0 is enslaved to br0 while tethered
+               m=""; [ "$3" = wlan0 ] && [ -f "$W/tethered" ] && m=" master br0"
+               echo "33: $3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq$m state UP"; exit 0 ;;
   "link set") [ -d "$W/net/$3" ] || exit 1; if [ "$4" = down ]; then touch "$W/net/$3/down"; else rm -f "$W/net/$3/down"; fi; exit 0 ;;
 esac
 case "$1" in
@@ -226,7 +229,7 @@ X
 #!/bin/sh
 echo "ndc $*" >> "$W/calls.log"
 case "$*" in
-  "tether interface list") [ -f "$W/tethered" ] && echo "111 0 wlan0"; echo "200 0 Interface list completed" ;;
+  "tether interface list") [ -f "$W/tethered" ] && echo "111 0 br0"; echo "200 0 Interface list completed" ;;
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
 esac
 exit 0

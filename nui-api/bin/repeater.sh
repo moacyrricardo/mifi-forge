@@ -98,6 +98,9 @@ LAN_DEFAULT=192.168.100
 
 # ---------------------------------------------------------------- helpers
 bb() { "$BB" "$@"; }
+# Android 4.4's /system/bin/sh (mksh) has no printf builtin and /system/bin has no printf either
+# (observed on the device, 2026-12-24): route every printf through busybox.
+printf() { "$BB" printf "$@"; }
 now() { bb awk '{print int($1)}' "$UPTIME"; }
 LOG_MAX=${LOG_MAX:-262144}
 log() {

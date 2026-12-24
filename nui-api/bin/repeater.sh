@@ -399,7 +399,10 @@ write_hostapd_conf() {
   bb chown 1000:1010 "$f.tmp" 2>/dev/null; bb chmod 660 "$f.tmp"; bb mv -f "$f.tmp" "$f"
 }
 hostapd_enabled() { "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'; }
-stop_our_hostapd() { killpidfile "$ST/hostapd.pid"; del "$WIFIDIR/nui-hostapd.conf"; }
+# A killed hostapd leaves its control socket behind, and the next hostapd then refuses to start
+# ("ctrl_iface exists and seems to be in use", observed on the MF800): remove it on stop, and a stale
+# one (no hostapd of ours running) before every start.
+stop_our_hostapd() { killpidfile "$ST/hostapd.pid"; del "$WIFIDIR/nui-hostapd.conf" "$WIFIDIR/nui-hostapd/wlan0"; }
 
 # ---------------------------------------------------------------- LAN move (§3 "LAN move")
 br0_lan() { "$IP" -4 addr show dev br0 2>/dev/null | bb sed -n 's/.*inet \([0-9]*\.[0-9]*\.[0-9]*\)\.1\/24.*/\1/p' | bb head -1; }
@@ -500,6 +503,7 @@ step() {
          lan_move "$to" || return 1
        fi ;;
     10) write_hostapd_conf || fail_code hostapd_conf_failed || return 1
+        our_hostapd || del "$WIFIDIR/nui-hostapd/wlan0"
         "$HOSTAPD" -B -P "$ST/hostapd.pid" "$WIFIDIR/nui-hostapd.conf" >/dev/null 2>&1 || fail_code hostapd_failed || return 1
         wait_for "$DL_10" ap_up || fail_code hostapd_not_enabled ;;
     11) set -- $(rd "$ST/lease"); shift 4

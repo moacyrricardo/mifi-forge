@@ -559,17 +559,15 @@ t_step4_stops_an_orphaned_stock_ap_through_netd() {
 }
 
 t_guard_repair_timeout_fails_closed() {
-  # S5: the repair itself times out, pass after pass: retry, then fail closed (wlan1 down), report, lift
+  # S5: the repair itself times out: the FIRST incomplete pass fails closed (wlan1 down; #1-S5: within
+  # the same ≤ 5 s bound as a repair), it reports, keeps retrying, and the first complete pass lifts it
   connect_home
   grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"
   grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"
   touch "$W/ipt_hang"
   RULES_TIMEOUT=1; export RULES_TIMEOUT
-  no rep guard --once                              # incomplete pass 1: retried, not yet closed
+  no rep guard --once                              # incomplete pass 1: fail closed at once
   eq "$(cat "$NUI/run/guard.fails")" 1 "consecutive incomplete passes"
-  ok [ ! -f "$W/net/wlan1/down" ]
-  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state after one"
-  no rep guard --once                              # incomplete pass 2: fail closed
   ok [ -f "$W/net/wlan1/down" ]
   ok [ -f "$NUI/run/guard.failclosed" ]
   has "$NUI/run/guard.last" "event=failclosed"
@@ -797,7 +795,8 @@ t_guard_route_and_rule_repairs_must_verify() {
   has "$NUI/run/repeater.log" "re-adding ip rule 90 did not verify"
   rm "$W/iprule_fail"
   rep guard --once
-  has "$NUI/run/guard.last" "chain=iprule90"
+  has "$W/iprules" "^90:"
+  has "$NUI/run/repeater.log" "guard: re-added ip rule 90"
 }
 
 t_renewal_with_new_dns_only_rebuilds_dns() {

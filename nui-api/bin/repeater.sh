@@ -88,7 +88,7 @@ B_R2A=${B_R2A:-15}; B_R2B=${B_R2B:-30}; B_R2C=${B_R2C:-15}; B_R3=${B_R3:-30}
 V_ONCE=${V_ONCE:-8}                # one bounded "stock verified" check (two wget -T 3, plus ndc and ip)
 RULES_TIMEOUT=${RULES_TIMEOUT:-1}
 GUARD_PERIOD=${GUARD_PERIOD:-2}
-GUARD_FAILS=${GUARD_FAILS:-2}      # consecutive incomplete guard passes before failing closed
+GUARD_FAILS=${GUARD_FAILS:-1}      # incomplete guard passes in a row before failing closed: the first one (≤ 5 s bound)
 HOLD_WAIT=${HOLD_WAIT:-410}
 HOLD_MAX=${HOLD_MAX:-1800}
 HANDOFF_WAIT=${HANDOFF_WAIT:-60}
@@ -331,8 +331,8 @@ wlan1_up() { "$IP" link show wlan1 2>/dev/null | bb grep -q '[<,]UP[,>]'; }
 fc_complete() { [ -f "$GFC" ] && ! bb grep -q 'complete=0' "$GFC"; }
 # guard_pass: one rule-guard pass, and what happens when the repair itself can't complete (S5).
 # A pass is incomplete when rules.lock isn't free within 1 s, the critical section hits its 1 s
-# timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS
-# incomplete passes in a row the guard FAILS CLOSED without iptables or rules.lock (both may be what
+# timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS (1:
+# the first) incomplete pass the guard FAILS CLOSED without iptables or rules.lock (both may be what
 # is stuck): wlan1 goes down while the boundary is wanted (nothing from upstream reaches any listener),
 # and while nui_nocell is wanted an ip rule (pref 89, iif br0 unreachable) stops forwarding from the
 # hotspot (the device's own addresses, the UI, DHCP and DNS stay local). Reported in guard.last and
@@ -366,7 +366,7 @@ guard_pass() {
     fi
     wr "$GFC" "since=$since wlan1_down=$w br0_unreachable=$c complete=$done_"
     if [ "$done_" = 1 ]; then
-      log "guard: $n incomplete passes in a row: failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
+      log "guard: pass incomplete ($n in a row): failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
       wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
     else
       wr "$RUN/guard.last" "event=failclose_incomplete fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"

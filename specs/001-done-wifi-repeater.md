@@ -93,11 +93,11 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    previous mode and its block state (§3, "Mode and profile"). The same exceptions as the upstream
    boundary (Decision 9) apply to the block, all logged (Known Gaps):
    - a boot window before `heal.sh` first runs;
-   - up to the guard bound if `netd` drops the block: ≤ 5 s when the guard's repair completes, and
-     ≤ 9 s worst case when the repair itself can't complete, because the guard then fails closed and
-     blocks forwarding from the hotspot without iptables (§3, "Rule guard");
-   - up to 65 s (69 s worst case) if the guard and its respawn loop both die (`heal.sh`'s 60 s loop,
-     which doesn't use the radio lock, restarts them; then the guard bound).
+   - up to the guard bound if `netd` drops the block: ≤ 5 s, either until the guard's repair
+     completes or, when the repair itself can't complete, until the guard fails closed and blocks
+     forwarding from the hotspot without iptables (§3, "Rule guard");
+   - up to 65 s if the guard and its respawn loop both die (`heal.sh`'s 60 s loop, which doesn't use
+     the radio lock, restarts them; then the guard bound).
 6. **A watchdog is required, not optional.** It is the answer to the observed uplink drop.
 7. **Switches are transactions.** Every step has a deadline and an undo, and the whole transaction,
    recovery and its verification included, has one total deadline. A failed switch rolls back to the
@@ -125,12 +125,12 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    either one opens nothing (R2·D2). A rule guard that does not wait for the radio lock re-checks
    both every 2 s, including during a switch. Two accepted exceptions, both logged (Known Gaps):
    - both copies vanishing at once, bounded by the guard: **≤ 5 s** from loss to repair (including a
-     respawn, waiting for `rules.lock` and the repair itself) when the repair completes; **≤ 9 s**
-     worst case when it doesn't, because after two incomplete passes the guard **fails closed**:
-     it takes `wlan1` down without iptables or `rules.lock` (Decision 12 applied to the boundary: an
-     unknown firewall state closes the upstream side rather than leaving it open);
-   - the guard and its respawn loop dying together: up to 65 s, or 69 s worst case (`heal.sh`'s 60 s
-     loop, which doesn't use the radio lock, restarts them; then the guard bound).
+     respawn, waiting for `rules.lock` and the repair itself) when the repair completes, and the same
+     **≤ 5 s** to failing closed when it doesn't: after the first incomplete pass the guard **fails
+     closed**: it takes `wlan1` down without iptables or `rules.lock` (Decision 12 applied to the
+     boundary: an unknown firewall state closes the upstream side rather than leaving it open);
+   - the guard and its respawn loop dying together: up to 65 s (`heal.sh`'s 60 s loop, which
+     doesn't use the radio lock, restarts them; then the guard bound).
 
    The hotspot is always WPA2/AES, and an unsupported setting is refused rather than opened.
 10. **Install by default, skip cleanly** (D4·A). `install.sh` adds the repeater when the PC has the
@@ -485,11 +485,11 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
   guard; sleep 1; done`, under `setsid`), so a crashed guard is back within about 1 s. `heal.sh`'s
   60 s loop, which never takes the radio lock, restarts the respawn loop itself if it is gone. That is
   the only supervision the bound relies on: if both the guard and its respawn loop die, the bound
-  is **≤ 65 s** (60 s + 5 s) when the repair completes and **≤ 69 s** (60 s + 9 s) when it doesn't
-  (see "Repair that can't complete" below), also during a switch.
+  is **≤ 65 s** (60 s + 5 s), to the repair or, when it can't complete, to failing closed (see
+  "Repair that can't complete" below), also during a switch.
 - Every re-add is logged with the chain, the **last time it was seen**, and the repair time.
 - **Loss-to-repair bound: ≤ 5 s** when the repair completes (otherwise see "Repair that can't
-  complete": ≤ 9 s to failing closed), measured from a chain disappearing to it being back,
+  complete": the same ≤ 5 s to failing closed), measured from a chain disappearing to it being back,
   **including during a long switch** when `ensure` is skipping its turns. It is built from limits the
   spec enforces:
   - 2 s guard period;
@@ -507,8 +507,8 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
   rebuilt chain, ip rule or table-100 route is checked again; a repair is logged and reported in
   `guard.last` only once it verifies). Then:
   - The guard logs it (the first one of a run), counts it in `run/guard.fails`, and **retries on
-    every pass** (every 2 s); `3605` reports `guard_state=degraded`.
-  - After **2 incomplete passes in a row** it **fails closed**, using neither iptables nor
+    every pass** (every 2 s).
+  - After the **first incomplete pass** it **fails closed** at once, using neither iptables nor
     `rules.lock` (either may be what is stuck): while the boundary is wanted and `wlan1` exists,
     `ip link set wlan1 down` (nothing from upstream reaches any listener, and nothing is forwarded);
     while `nui_nocell` is wanted, `ip rule add iif br0 unreachable pref 89` (forwarding from the
@@ -527,15 +527,18 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
     the kernel dropped), `guard.failclosed` and `guard.fails` are deleted, and `guard.last` records
     `event=failclosed_lifted`.
   - **Bound when the repair can't complete:** 1 s respawn + 2 s period + the first pass (≤ 1 s lock
-    wait + ≤ 1 s timeout) + 2 s period + the second pass (≤ 2 s) = **≤ 9 s** from loss to failing
-    closed. Repeated timeouts don't extend it: the guard stays closed until a pass completes.
+    wait + ≤ 1 s timeout), with the fail-closed actions at the end of that same pass = **≤ 5 s** from
+    loss to failing closed, the same bound as a repair. Repeated timeouts don't extend it: the guard
+    stays closed until a pass completes. (Only fail-closed actions that themselves don't take, the
+    `complete=0` case above, leave it at `degraded` and retrying.)
   - Why fail closed instead of `stop` (Decision 12's usual answer): `stop` needs the radio lock,
     which a switch may hold for up to 410 s, and its own rule removals go through the same stuck
     `rules.lock`. Taking `wlan1` down needs neither, and the boundary's purpose (nothing from upstream
     reaches the device) holds the moment it is down. In *Wi-Fi with 4G backup*, a guard that stays
     closed ends in the watchdog's fallback to 4G (3 failed ladders), which is `stop`.
-  - A spurious trip is possible under heavy `rules.lock` contention (two passes in a row losing the
-    1 s wait); it costs the uplink a few seconds and lifts itself on the next complete pass.
+  - A spurious trip is possible under heavy `rules.lock` contention (one pass losing the 1 s wait);
+    it costs the uplink a few seconds and lifts itself on the next complete pass, 2 s later if the
+    contention is gone.
 
   `ensure` no longer re-applies rules; it only probes and recovers the uplink.
 - **Check on hardware (contention):** start a switch that holds the radio lock (for example one
@@ -547,8 +550,8 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
   Each must be back within 5 s while the switch is still running, with matching log entries. Probes from upstream to `:80`, `:8088` and `:22345` must fail except inside the logged
   window.
 - **Check on hardware (repair that can't complete):** with a session running, delete both boundary
-  copies and make the guard's repair time out on two passes in a row (for example a test helper
-  that holds `rules.lock` for 2 s, twice). Within **9 s** of the deletion `wlan1` must be down,
+  copies and make the guard's repair time out (for example a test helper that holds `rules.lock`
+  for 2 s). Within **5 s** of the deletion `wlan1` must be down,
   `3605` must report `guard_state=failclosed`, and the upstream probes must fail from then on. In
   *Wi-Fi only* on the stock hotspot, doing the same to `nui_nocell` must add rule 89, and a hotspot
   client must reach the UI but nothing beyond the device. Once the helper stops, the next pass must
@@ -734,7 +737,7 @@ Repeat:
 - **during repair:** delete `nui_nocell` while a client streams and resolves names. Client traffic
   and resolver traffic may reach `rmnet` only inside the guard's logged window (≤ 5 s), visible on
   the counters. With the repair made to time out, client traffic must stop reaching `rmnet` within
-  9 s (rule 89, `guard_state=failclosed`).
+  5 s (rule 89, `guard_state=failclosed`).
 
 `nui_rep_fwd` (`br0 → wlan1` ACCEPT, `wlan1 → br0` ESTABLISHED,RELATED) goes **after** `nui_acl_fwd`,
 so blocked devices stay blocked. NAT is `-t nat POSTROUTING -o wlan1 -j MASQUERADE`.
@@ -779,7 +782,7 @@ flushes `filter INPUT`. Neither was observed during the tests.
 4. With both deleted at once, during a switch that holds the lock: both copies must be back within
    5 s, and probes must succeed only inside the logged window (see "Rule guard").
 5. With both deleted and the guard's repair made to time out (see "Rule guard", "Repair that can't
-   complete"): `wlan1` must be down within 9 s, and all probes must fail from then on.
+   complete"): `wlan1` must be down within 5 s, and all probes must fail from then on.
 
 Throughout, the same ports must keep answering from a hotspot client.
 
@@ -1020,7 +1023,8 @@ is bound to `<lan>.1`, normally 192.168.100.1.
   - `resume_blocked`: `recovery_pending`, `recovery_failed` (no automatic resume until a user action
     or reboot), or empty
   - `hold`: true while an upgrade is in progress
-  - `guard_state`: `ok`, `degraded` (a repair pass didn't complete; retrying) or `failclosed`
+  - `guard_state`: `ok`, `degraded` (a repair pass didn't complete and failing closed hasn't taken
+    yet; retrying) or `failclosed`
     (§3, "Rule guard")
   - the last rule-guard repair (chain, last seen, repaired), if any
   - the last watchdog event
@@ -1158,15 +1162,15 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   retries. Revisit if moves turn out frequent (lease renewals flapping).
 - **Upstream boundary is not literally continuous** (R2·D2). One flush of either `filter` or `mangle`
   opens nothing, but if `netd` flushed both at once, `:80` would be reachable from the upstream network
-  for up to the guard bound (≤ 5 s when the repair completes, ≤ 9 s when it doesn't and the guard
-  fails closed by taking `wlan1` down), also during a switch, or longer if the guard and its respawn
+  for up to the guard bound (≤ 5 s, to the repair or, when it can't complete, to the guard failing
+  closed by taking `wlan1` down), also during a switch, or longer if the guard and its respawn
   loop both die (next gap). The guard log records
   last-seen and repair times. Whether `netd` on 4.4 touches either table is unverified. Revisit if
   testing shows both are flushed together.
 - **The cellular block can lapse for up to the guard bound** (R2·D1). If `netd` drops `nui_nocell`, client
   and resolver traffic can reach cellular for up to the guard bound (≤ 5 s), until the guard re-adds it
-  (logged). Same bound as the boundary: ≤ 9 s if the repair can't complete, after which forwarding
-  from the hotspot is blocked by rule 89. The resolver's own lookups (`nui_nocell_out`) have no
+  (logged). Same bound as the boundary: if the repair can't complete, forwarding from the hotspot
+  is blocked by rule 89 within the same ≤ 5 s. The resolver's own lookups (`nui_nocell_out`) have no
   iptables-free fallback, so while the guard stays failed closed in *Wi-Fi only*, `dnsmasq` itself
   may still resolve over cellular (clients' traffic can't follow). Reported as
   `guard_state=failclosed`.
@@ -1207,8 +1211,8 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   and replug), which boots into the stock hotspot; the UI over USB (rndis); or the reset button.
   Revisit if `failed` is ever seen in testing.
 - **If the guard and its respawn loop both die,** protection falls back to `heal.sh`'s 60 s loop,
-  which doesn't use the radio lock. Loss-to-repair is then ≤ 65 s (≤ 69 s to failing closed if the
-  repair can't complete), also during a switch. This is logged.
+  which doesn't use the radio lock. Loss-to-repair is then ≤ 65 s (to failing closed, if the repair
+  can't complete), also during a switch. This is logged.
 - **A guard that fails closed cuts the uplink** (S5): until a guard pass completes, clients have no
   internet through Wi-Fi (and in *Wi-Fi only* none at all). That is the chosen trade-off: no
   firewall certainty, no upstream link. A spurious trip under `rules.lock` contention is possible and

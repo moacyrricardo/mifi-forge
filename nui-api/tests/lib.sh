@@ -161,7 +161,7 @@ echo "ip $*" >> "$W/calls.log"
 case "$1 $2" in
   "addr show") [ -f "$W/addr/$4" ] && echo "    inet $(cat "$W/addr/$4") scope global $4"; exit 0 ;;
   "addr flush") rm -f "$W/addr/$4"; exit 0 ;;
-  "addr add") echo "$3" > "$W/addr/$5"; exit 0 ;;
+  "addr add") [ -f "$W/addr_add_fail" ] && [ "$5" = br0 ] && exit 2; echo "$3" > "$W/addr/$5"; exit 0 ;;
   "link show") [ -d "$W/net/$3" ] || exit 1   # as on the MF800: wlan0 is enslaved to br0 while tethered
                m=""; [ "$3" = wlan0 ] && [ -f "$W/tethered" ] && m=" master br0"
                if [ -f "$W/net/$3/down" ]; then echo "33: $3: <BROADCAST,MULTICAST> mtu 1500 qdisc mq$m state DOWN"
@@ -241,7 +241,8 @@ case "$*" in
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
   "softap stopap") for p in $(cat "$W/procs/hostapd" 2>/dev/null); do [ -d "$W/proc/$p" ] && ! grep -q nui-hostapd "$W/proc/$p/cmdline" 2>/dev/null && mv "$W/proc/$p" "$W/dead/$p"; done
                    rm -f "$W/tethered"; echo "214 0 Ok" ;;
-  "softap startap") [ -f "$W/vendor_dead" ] && { echo "400 0 Softap failed"; exit 0; }   # the whole stock path is broken
+  "softap startap") [ -f "$W/ndc_hang" ] && sleep 30                                      # a netd that never answers
+                    [ -f "$W/vendor_dead" ] && { echo "400 0 Softap failed"; exit 0; }   # the whole stock path is broken
                     "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
                     echo "214 0 Ok" ;;
 esac

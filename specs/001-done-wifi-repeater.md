@@ -343,8 +343,8 @@ page.
   - `commit`: present only between step 13's commit point and the end of its roll-forward
   - `commit.conf`: the candidate profile as committed (a copy taken just before the commit point),
     which the roll-forward merges; deleted with the candidate
-  - `recovery`: present only while a recovery is `pending`; lists unfinished recovery actions and
-    the attempt count
+  - `recovery`: present only while a recovery is `pending`, or verified with recovery actions still
+    unfinished (`recovery=cleanup`); lists those actions and the attempt count
   - `lease.pending`: an overlapping renewed lease waiting for the renewal transaction
   - **Every file here is root-owned, mode 600, written atomically (temporary file, then rename)**,
     and covered by `heal.sh`'s exclusion (§6). Only root processes read them (`repeater.sh`,
@@ -584,7 +584,7 @@ button), the transaction recovers as below and then runs the reset guard. On any
 |---|---|---|---|
 | R1 | *Only from our own state, with the client-mode driver and `wlan1` still live:* tear down the failed attempt (undo of steps 11→7, 30 s), then restore the `prev` session (steps 7–12 with the `prev` profile and LAN, 125 s) | 155 s | step 12's probe passes |
 | R2 | Stock fallback in three capped slices: **R2a** (15 s) stop our `hostapd`, `wpa_supplicant` and `udhcpc`, and release the lease; **R2b** (30 s) move the LAN back to 192.168.100; **R2c** (15 s, **reserved**: always runs, even if R2a or R2b ran out) **remove the flag first**, then `iw dev wlan1 del` and `rmmod wlan` (capped at 12 s), then `am broadcast … --ez on false` (capped at 3 s) | 60 s | `hostapd` from `netd` running and `wlan0` tethered |
-| R3 | Wait for the stock hotspot | 30 s | **stock verified** (below) |
+| R3 | Wait for the stock hotspot (the whole wait, including restarting a stuck stock AP through `netd`, runs under one hard 30 s timeout) | 30 s | **stock verified** (below) |
 
 **Stock verified** means all of: `hostapd` from `netd` running, `wlan0` tethered, `http://<lan>.1/`
 answering from Jetty, and the sidecar answering on `<lan>.1:8088`. R3, `stop`, `install.sh` and
@@ -929,8 +929,15 @@ In order, under the lock:
    - First remove the flag (normally already gone, because R2c removes it first), then finish the
      unfinished actions the file lists (for example a LAN move back, or a failed `rmmod`).
    - Then check **stock verified** (tether **and** UI), repeating the broadcast if needed.
-   - If verified: `recovery=verified`, and delete the file. This pass goes on through steps 5–8,
-     and step 8 may resume the saved mode from the verified stock hotspot.
+   - If verified: `recovery=verified`. If no action is left, delete the file; this pass goes on
+     through steps 5–8, and step 8 may resume the saved mode from the verified stock hotspot. If
+     actions are left (a LAN move back or an `rmmod` that failed again), **the file stays** as
+     `recovery=cleanup` with what is left, `3605` reports `recovery=verified`, `cleanup=<actions>`
+     and `resume_blocked=cleanup_pending`, and the pass ends without the resume path; the next pass
+     retries them. R3 does the same: stock verifying never drops unfinished actions.
+   - The verification is bounded like R3: one "stock verified" check under its own 8 s timeout,
+     else the broadcast and one R3 wait (`ap_unstick` included) under a single 30 s timeout, so no
+     poll, `wget` or `ndc` call can stretch a pass.
    - Otherwise count the attempt in the file, keep it for the next pass, and **end this pass**
      (steps 5–8 don't run, so nothing resumes while recovery is pending).
    - After the third failed pass: `recovery=failed`. Delete the file, write

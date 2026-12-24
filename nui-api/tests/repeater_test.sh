@@ -820,6 +820,41 @@ t_renewal_with_new_dns_only_rebuilds_dns() {
   ok session_up
 }
 
+t_verified_recovery_keeps_unfinished_cleanup() {
+  # S8: r3 dropped its todo list once stock verified, so a failed LAN move back (R2b) was never retried
+  add_ap Clash clash-horse1 "192.168.100.77 255.255.255.0 192.168.100.254 192.168.100.254"
+  eq "$(join Clash clash-horse1 wifi_backup)" switching "join answer"; wait_idle
+  eq "$(st lan)" 192.168.101 "LAN moved"
+  touch "$W/addr_add_fail"                         # br0 won't take 192.168.100.1 back
+  rep stop >/dev/null
+  ok stock_up
+  has "$NUI/run/repeater/recovery" "^recovery=cleanup$"
+  has "$NUI/run/repeater/recovery" "^todo=.*r2b"
+  eq "$(rep status | sed -n 's/^recovery=//p')" verified "3605 recovery"
+  eq "$(rep status | sed -n 's/^cleanup=//p')" r2b "3605 cleanup"
+  eq "$(rep status | sed -n 's/^resume_blocked=//p')" cleanup_pending "3605 resume_blocked"
+  rep reconcile >/dev/null                         # still failing: kept, no resume
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  no session_up
+  rm "$W/addr_add_fail"
+  rep reconcile >/dev/null                         # the next pass finishes the move back
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater.log" "LAN moved 192.168.101 -> 192.168.100"
+  hasnt "$NUI/run/repeater/result" "code=interrupted"   # its journal lines aren't an interrupted transition
+}
+
+t_r3_is_bounded_by_its_budget() {
+  # S8: ap_unstick's ndc call and every poll used to run unbounded inside R3 and reconcile's verification
+  connect_home
+  touch "$W/ap_stuck" "$W/ndc_hang"
+  t0=$(date +%s); rep stop >/dev/null; t1=$(date +%s)
+  ok [ $((t1 - t0)) -lt 15 ]                       # B_R3=3 here; the hung ndc would take 30 s
+  ok [ -f "$NUI/run/repeater/recovery" ]           # not verified in time: pending, for reconcile
+  t0=$(date +%s); rep reconcile >/dev/null; t1=$(date +%s)
+  ok [ $((t1 - t0)) -lt 20 ]
+  rm "$W/ndc_hang"
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -838,7 +873,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
          t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
          t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify \
-         t_renewal_with_new_dns_only_rebuilds_dns; do
+         t_renewal_with_new_dns_only_rebuilds_dns t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

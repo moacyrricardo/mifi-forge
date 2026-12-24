@@ -85,6 +85,7 @@ DL_7=${DL_7:-30}; DL_8=${DL_8:-20}; DL_9=${DL_9:-30}; DL_10=${DL_10:-20}; DL_11=
 B_FWD_STOCK=${B_FWD_STOCK:-185}; B_FWD_OWN=${B_FWD_OWN:-155}
 B_R1=${B_R1:-155}; B_R1_TEAR=${B_R1_TEAR:-30}
 B_R2A=${B_R2A:-15}; B_R2B=${B_R2B:-30}; B_R2C=${B_R2C:-15}; B_R3=${B_R3:-30}
+V_ONCE=${V_ONCE:-8}                # one bounded "stock verified" check (two wget -T 3, plus ndc and ip)
 RULES_TIMEOUT=${RULES_TIMEOUT:-1}
 GUARD_PERIOD=${GUARD_PERIOD:-2}
 GUARD_FAILS=${GUARD_FAILS:-2}      # consecutive incomplete guard passes before failing closed
@@ -638,24 +639,34 @@ ap_unstick() {
   log "stock AP not back after the broadcast: restarting it through netd (ndc softap startap)"
   # failed stock starts leave hostapd processes behind that would look like a running stock AP
   for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || bb kill "$p" 2>/dev/null; done
-  driver_loaded || "$INSMOD" "$WLAN_KO" >/dev/null 2>&1
-  "$NDC" softap startap >/dev/null 2>&1
+  driver_loaded || bb timeout 5 "$INSMOD" "$WLAN_KO" >/dev/null 2>&1
+  bb timeout 5 "$NDC" softap startap >/dev/null 2>&1
   wait_for 5 netd_hostapd
   bb brctl addif br0 wlan0 >/dev/null 2>&1
   return 0
 }
+# chk <secs> <function...>: run a check (or the R3 wait) as its own process under one hard timeout, so
+# no wget, ndc, insmod or poll inside it can run past the budget (S8)
+chk() { t=$1; shift; bb timeout "$t" $SH_CMD "$SELF" __check "$@" 8>&- 9>&-; }
+# r3_wait: R3's wait for "stock verified", ap_unstick included; always run through chk "$B_R3"
+r3_wait() { wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; }
+# cleanup_file <todo> <attempts>: stock is verified but recovery actions are left (S8): the recovery file
+# stays, as recovery=cleanup, until reconcile has finished them; 3605 reports recovery=verified, cleanup=<todo>
+cleanup_file() { wr "$ST/recovery" "recovery=cleanup" "attempts=${2:-0}" "todo=$1"; log "stock verified; recovery actions still to finish:$1"; }
 # r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile. In
 # reconcile's terminal pass (NO_RECOVERY_FILE=1) no new recovery file is written and the outcome is
-# "failed", so a later write can never turn a failed recovery back into "pending".
+# "failed", so a later write can never turn a failed recovery back into "pending". The whole wait is
+# bounded by B_R3. Unfinished actions are never dropped: verified with a todo left keeps the file.
 # With STOP_ROLLBACK=1 (stop --rollback, install.sh before restoring the vendor app) a tether without the
 # UI is done ("tethered": the vendor app being replaced may be exactly what broke Jetty), and a recovery
 # file is written only for unfinished radio actions, never because the UI isn't answering (S1).
 r3() {
-  if wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; then
-    del "$ST/recovery"; echo verified
+  if chk "$B_R3" r3_wait; then
+    if [ -n "$(echo $2)" ] && [ "${NO_RECOVERY_FILE:-0}" != 1 ]; then cleanup_file "$2"; else del "$ST/recovery"; fi
+    echo verified
   elif [ "${STOP_ROLLBACK:-0}" = 1 ]; then
     if [ -n "$2" ]; then wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"; echo pending
-    elif stock_tether; then echo tethered
+    elif chk "$V_ONCE" stock_tether; then echo tethered
     else echo unverified; fi
   elif [ "${NO_RECOVERY_FILE:-0}" = 1 ]; then
     echo failed
@@ -784,16 +795,21 @@ reconcile_body() {
   if [ -f "$ST/commit" ]; then commit_roll; result ok committed_after_interrupt; fi
   if [ -f "$ST/recovery" ]; then
     todo=$(bb sed -n 's/^todo=//p' "$ST/recovery"); att=$(bb sed -n 's/^attempts=//p' "$ST/recovery")
-    left=""
+    left=""; jwas=0; [ -s "$ST/journal" ] || jwas=1
     for a in $todo; do                            # unload our driver before the flag goes, as in R2c
       case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
     done
+    # the LAN move back journals lan_from/lan_to; that is not an interrupted transition for step 5
+    [ "$jwas" = 1 ] && : > "$ST/journal"
     del "$FLAG"
-    stock_verified || { run_stage 3 bcast; wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; }
-    if stock_verified; then
-      del "$ST/recovery"; [ -z "$left" ] && rules del boundary
+    # verification bounded as in R3: one check, else the broadcast and one R3 wait (S8)
+    if chk "$V_ONCE" stock_verified || { run_stage 3 bcast; chk "$B_R3" r3_wait; }; then
       bb sed -i 's/recovery=pending/recovery=verified/' "$ST/result" 2>/dev/null
-      log "recovery verified"
+      if [ -z "$left" ]; then
+        del "$ST/recovery"; rules del boundary; log "recovery verified"
+      else                                        # verified, but actions are left: keep them (S8), no resume yet
+        cleanup_file "$left" "$att"; END_PASS=1
+      fi
     else
       att=$(( ${att:-0} + 1 ))
       if [ "$att" -ge 3 ]; then
@@ -1075,9 +1091,14 @@ status_body() {
   fi
   echo "lan_address=$(lan).1"
   echo "result=$(rd "$ST/result")"
-  if [ -f "$ST/recovery" ]; then echo "recovery=pending"; else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
+  rv=$(bb sed -n 's/^recovery=//p' "$ST/recovery" 2>/dev/null)
+  if [ "$rv" = cleanup ]; then echo "recovery=verified"
+  elif [ -f "$ST/recovery" ]; then echo "recovery=pending"
+  else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
+  echo "cleanup=$([ "$rv" = cleanup ] && echo $(bb sed -n 's/^todo=//p' "$ST/recovery"))"
   if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
-  if [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
+  if [ "$rv" = cleanup ]; then echo "resume_blocked=cleanup_pending"
+  elif [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
   elif resume_blocked; then echo "resume_blocked=recovery_failed"; else echo "resume_blocked="; fi
   if fc_complete; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ] || [ -f "$GFC" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
   echo "guard_last=$(rd "$RUN/guard.last")"
@@ -1149,6 +1170,7 @@ case "$cmd" in
   __rules) rules_cs_body "$@"; exit $? ;;
   __ladder2) ladder2_body; exit $? ;;
   __lanmove) lan_move "$1"; exit $? ;;
+  __check) "$@"; exit $? ;;
   __bg) bg_body "$@"; exit $? ;;
   dhcp-event) dhcp_event "$@"; exit 0 ;;
   guard)

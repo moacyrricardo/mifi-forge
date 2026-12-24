@@ -242,12 +242,17 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
    - **Rolling back** (restoring the checkpoint: the previous patched APK on an upgrade, or `pm
      uninstall` back to the `/system` copy on a fresh install) needs only that the radio is
      exclusively the vendor's (`handoff-check --rollback`). **The UI answering is not required**,
-     because the replacement may be exactly what broke Jetty. Then `install.sh` restarts the vendor
+     because the replacement may be exactly what broke Jetty. For the same reason a `recovery` file
+     that lists no unfinished action while `netd`'s `hostapd` runs and `wlan0` is tethered (it only
+     says the UI isn't answering) doesn't block the rollback; unfinished actions or a `commit` file
+     still do. Then `install.sh` restarts the vendor
      service, runs `heal.sh`, and waits up to 60 s for **stock verified** (`repeater.sh
      stock-check`, which names the missing part). If it doesn't verify, the install reports
      `stock hotspot NOT verified after the rollback (<missing part>)` with the way back (reboot the
      hotspot; the checkpoint is in `webui-backup/`). If the radio isn't exclusively the vendor's,
-     nothing is touched and the install reports why.
+     nothing is touched and the install reports `rollback not attempted` and why; if the restore
+     itself fails (the package isn't back at the checkpoint's version, or still a `/data/app`
+     update after `pm uninstall`), it reports `rollback failed`, never `rolled back`.
 3. The base install runs as today. It copies over the existing stash (`install.sh:71–81`) and restarts
    `heal.sh` (`install.sh:112–114`).
 4. The preflight below runs. **If it skips** (missing tools, for example), the installed update stays
@@ -292,7 +297,9 @@ saved (`webui-backup/mifiservice-apk-nui/`). The step is logged. If anything aft
 
 1. `repeater.sh stop` runs **first**, so the flag is gone and the LAN is back on 192.168.100.0/24
    before the vendor app changes underneath it. On an upgrade it has already run, and the hold is
-   still in place.
+   still in place, so it is **not run again** (a second `stop` would wait for the UI the new app may
+   have broken). On a fresh install it runs as `stop --rollback`, which counts a tether without the
+   UI as done and writes a `recovery` file only for unfinished actions, never for the UI alone.
 2. **Fresh install:** `pm uninstall com.mifiservice.hello`. **Upgrade:** `pm install -r` of the saved
    previous patched APK, so the device lands on the last working version, not on stock.
 3. Restart the vendor service, run `heal.sh`, check that the stock hotspot is tethered, and report

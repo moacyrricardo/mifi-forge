@@ -2,7 +2,9 @@
 # Wi-Fi repeater (Wi-Fi uplink) for the MF800, spec 001 §3. Runs as root.
 #
 #   repeater.sh start [--token T]          join the committed network (transaction, see below)
-#   repeater.sh stop [--token T]           back to the stock hotspot (mode and nui_nocell are kept)
+#   repeater.sh stop [--token T] [--rollback]  back to the stock hotspot (mode and nui_nocell are kept);
+#                                          --rollback (install.sh, before restoring the vendor app): a tether
+#                                          without the UI counts as done, and no recovery file is written for it
 #   repeater.sh ensure [--once]            watchdog: 5 s probe loop, recovery ladder, renewal, back-off
 #   repeater.sh status                     key=value lines for the sidecar (funcNo 3605)
 #   repeater.sh reconcile                  repair any interrupted state (boot, crash, reset button)
@@ -602,8 +604,12 @@ r2() {
 # ApEnabledState with no hostapd and never retry (observed 2026-12-24), so neither the broadcast nor
 # the vendor guard brings the stock AP back. If netd's hostapd is missing, restart it through netd and
 # put wlan0 back into the tethered bridge, which is what Android's tethering would have done.
+# It acts only on a missing or stuck AP (no netd hostapd, or wlan0 not tethered), never because the UI
+# alone is down: a working stock AP whose Jetty or sidecar fails is left alone (killing its hostapd
+# would take the hotspot down for nothing; spec 001 S1).
+stock_tether() { netd_hostapd && tethered; }
 ap_unstick() {
-  stock_verified && return 0
+  stock_tether && return 0
   log "stock AP not back after the broadcast: restarting it through netd (ndc softap startap)"
   # failed stock starts leave hostapd processes behind that would look like a running stock AP
   for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || bb kill "$p" 2>/dev/null; done
@@ -616,9 +622,16 @@ ap_unstick() {
 # r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile. In
 # reconcile's terminal pass (NO_RECOVERY_FILE=1) no new recovery file is written and the outcome is
 # "failed", so a later write can never turn a failed recovery back into "pending".
+# With STOP_ROLLBACK=1 (stop --rollback, install.sh before restoring the vendor app) a tether without the
+# UI is done ("tethered": the vendor app being replaced may be exactly what broke Jetty), and a recovery
+# file is written only for unfinished radio actions, never because the UI isn't answering (S1).
 r3() {
   if wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; then
     del "$ST/recovery"; echo verified
+  elif [ "${STOP_ROLLBACK:-0}" = 1 ]; then
+    if [ -n "$2" ]; then wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"; echo pending
+    elif stock_tether; then echo tethered
+    else echo unverified; fi
   elif [ "${NO_RECOVERY_FILE:-0}" = 1 ]; then
     echo failed
   else
@@ -1038,10 +1051,15 @@ status_body() {
 # (ensure). The rule guard and the sidecar httpd are NOT radio processes and keep running.
 ensure_alive() { p=$(pid_of_file "$RUN/ensure.pid") && cmdline "$p" | bb grep -q 'repeater.sh ensure'; }
 ensure_gone() { ! ensure_alive; }
+# With --rollback, a recovery file that lists no unfinished radio action while netd's hostapd is up and
+# wlan0 tethered only says that the UI isn't answering: it doesn't block the rollback (S1), which may be
+# exactly what brings Jetty back. Unfinished actions, a missing tether or a commit still do.
+recovery_ui_only() { [ -z "$(bb sed -n 's/^todo=//p' "$ST/recovery" | bb tr -d ' ')" ] && stock_tether; }
 radio_exclusive() {
   [ ! -f "$FLAG" ] || { echo "flag present"; return 1; }
   [ ! -s "$ST/journal" ] || { echo "journal not empty"; return 1; }
-  [ ! -f "$ST/recovery" ] && [ ! -f "$ST/commit" ] || { echo "recovery or commit pending"; return 1; }
+  [ ! -f "$ST/commit" ] || { echo "commit pending"; return 1; }
+  if [ -f "$ST/recovery" ] && ! { [ "$1" = --rollback ] && recovery_ui_only; }; then echo "recovery pending"; return 1; fi
   our_hostapd && { echo "our hostapd running"; return 1; }
   our_wpa && { echo "our wpa_supplicant running"; return 1; }
   pid_of_file "$ST/udhcpc.pid" >/dev/null && { echo "our udhcpc running"; return 1; }
@@ -1057,7 +1075,7 @@ stock_report() { # "stock verified", saying which part is missing
   echo ok
 }
 handoff_body() {
-  radio_exclusive || return 1
+  radio_exclusive "$1" || return 1
   if [ "$1" = --rollback ]; then echo ok; return 0; fi
   stock_verified || { echo "stock hotspot not verified"; return 1; }
   echo ok
@@ -1068,6 +1086,7 @@ sh_start_wrap() { # start <mode> <network>: the committed network, from the save
   REQ_MODE=$1 TXN_CONF="$ST/join.conf" TXN_NET=$2 txn
 }
 sh_stop_wrap() { user_action; stop_body; }
+sh_stop_rollback() { user_action; STOP_ROLLBACK=1 stop_body; }
 sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (which ends in the resume path)
   t=$(hold_token 2>/dev/null); [ -n "$t" ] && [ "$t" != "$1" ] && { echo busy_upgrade; return 76; }
   del "$ST/hold"; log "upgrade hold removed: resuming"
@@ -1076,8 +1095,8 @@ sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (w
 }
 
 # ---------------------------------------------------------------- dispatch
-tok=""
-args_tok() { while [ $# -gt 0 ]; do [ "$1" = --token ] && tok=$2 && shift; shift; done; }
+tok=""; rollback=0
+args_tok() { while [ $# -gt 0 ]; do [ "$1" = --token ] && tok=$2 && shift; [ "$1" = --rollback ] && rollback=1; shift; done; }
 setup_dirs
 cmd=$1; [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -1108,7 +1127,7 @@ case "$cmd" in
     case "$cmd" in
       start) n=$(rd "$ST/network"); m=$(mode); [ "$m" = 4g ] && m=wifi_backup
              with_lock "$DL_LOCK" sh_start_wrap "$m" "$n" ;;
-      stop) with_lock "$DL_LOCK" sh_stop_wrap ;;
+      stop) if [ "$rollback" = 1 ]; then with_lock "$DL_LOCK" sh_stop_rollback; else with_lock "$DL_LOCK" sh_stop_wrap; fi ;;
       resume) with_lock "$HOLD_WAIT" sh_resume_wrap "$tok" ;;
     esac
     rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
@@ -1120,5 +1139,5 @@ case "$cmd" in
   ensure)
     if [ "$1" = --once ]; then ensure_tick; exit 0; fi
     while ensure_tick; do bb sleep "$PROBE_EVERY"; done; exit 0 ;;
-  *) bb sed -n '2,22p' "$SELF" >&2; exit 2 ;;
+  *) bb sed -n '2,24p' "$SELF" >&2; exit 2 ;;
 esac

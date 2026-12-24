@@ -643,6 +643,30 @@ t_rollback_check_refused_while_radio_is_ours() {
   unset ENSURE_WAIT
 }
 
+t_ap_unstick_leaves_a_working_stock_ap_alone() {
+  # S1: the stock AP is up and tethered, only the UI is down: recovery must not kill netd's hostapd
+  connect_home
+  rm "$W/ui_ok"
+  rep stop >/dev/null
+  ok stock_up
+  hasnt "$W/calls.log" "^ndc softap startap"
+  sp=$(for p in $(running_procs hostapd); do grep -q nui-hostapd "$W/proc/$p/cmdline" || echo "$p"; done)
+  ok [ -n "$sp" ]                                  # netd's hostapd is still the one running ...
+  hasnt "$W/calls.log" "^kill $sp"                 # ... never killed
+  ok [ -f "$NUI/run/repeater/recovery" ]           # the missing UI is still reported (recovery=pending)
+}
+
+t_stop_rollback_without_ui() {
+  # S1: stop --rollback (install.sh, before restoring the vendor app) counts a tether without the UI as done
+  connect_home
+  rm "$W/ui_ok"
+  rep stop --rollback >/dev/null
+  ok stock_up
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "code=stopped recovery=tethered"
+  eq "$(rep handoff-check --rollback)" ok "rollback precondition"
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -656,7 +680,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
          t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
          t_stuck_stock_ap_is_restarted_through_netd t_step4_stops_an_orphaned_stock_ap_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
-         t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
+         t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours \
+         t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

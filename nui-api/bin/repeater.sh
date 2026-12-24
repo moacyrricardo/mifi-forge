@@ -146,7 +146,11 @@ client_driver() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null && [ "$(rd "$CON_MO
 driver_loaded() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null; }
 has_if() { [ -d "$SYSNET/$1" ]; }
 netd_hostapd() { for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || return 0; done; return 1; }
-our_hostapd() { pid_of_file "$ST/hostapd.pid" >/dev/null; }
+# Our hostapd drops to the wifi user (UID 1010), so it can't write a pid file into our root-only
+# run/repeater/ (observed on the MF800: the pid file never appeared, so ap_up never passed and
+# recovery never killed it, leaving an orphan that held wlan0). It is found by its config path instead.
+our_hostapd_pids() { for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd.conf && echo "$p"; done; }
+our_hostapd() { [ -n "$(our_hostapd_pids)" ]; }
 our_wpa() { pid_of_file "$ST/wpa.pid" >/dev/null; }
 # On the MF800 netd tethers the bridge br0, with wlan0 (and rndis0 for USB) enslaved to it; wlan0
 # itself never appears in the tether list (observed on the device, 2026-12-24).
@@ -412,7 +416,7 @@ hostapd_enabled() {
 # A killed hostapd leaves its control socket behind, and the next hostapd then refuses to start
 # ("ctrl_iface exists and seems to be in use", observed on the MF800): remove it on stop, and a stale
 # one (no hostapd of ours running) before every start.
-stop_our_hostapd() { killpidfile "$ST/hostapd.pid"; del "$WIFIDIR/nui-hostapd.conf" "$WIFIDIR/nui-hostapd/wlan0"; }
+stop_our_hostapd() { for p in $(our_hostapd_pids); do bb kill "$p" 2>/dev/null; done; wait_for 3 sh_no_our_hostapd; del "$WIFIDIR/nui-hostapd.conf" "$WIFIDIR/nui-hostapd/wlan0"; }
 
 # ---------------------------------------------------------------- LAN move (§3 "LAN move")
 br0_lan() { "$IP" -4 addr show dev br0 2>/dev/null | bb sed -n 's/.*inet \([0-9]*\.[0-9]*\.[0-9]*\)\.1\/24.*/\1/p' | bb head -1; }
@@ -465,6 +469,7 @@ wait_for() { # wait_for <seconds> <command...>
 }
 no_stock_radio() { ! netd_hostapd && ! driver_loaded; }
 no_netd_hostapd() { ! netd_hostapd; }
+sh_no_our_hostapd() { ! our_hostapd; }
 wpa_state() { "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 status 2>/dev/null | bb sed -n "s/^$1=//p"; }
 wpa_done() {
   bb grep -q 'WRONG_KEY\|4-Way Handshake failed' "$RUN/wpa.log" 2>/dev/null && { echo wrong_password > "$ST/fail"; return 0; }
@@ -514,8 +519,8 @@ step() {
        fi ;;
     10) write_hostapd_conf || fail_code hostapd_conf_failed || return 1
         our_hostapd || del "$WIFIDIR/nui-hostapd/wlan0"
-        "$HOSTAPD" -B -P "$ST/hostapd.pid" "$WIFIDIR/nui-hostapd.conf" >/dev/null 2>&1 || fail_code hostapd_failed || return 1
-        wait_for "$DL_10" ap_up || fail_code hostapd_not_enabled ;;
+        "$HOSTAPD" -B "$WIFIDIR/nui-hostapd.conf" >/dev/null 2>&1 || fail_code hostapd_failed || return 1
+        wait_for $((DL_10 - 3)) ap_up || fail_code hostapd_not_enabled ;;   # inside the step's own DL_10 timeout
     11) set -- $(rd "$ST/lease"); shift 4
         rules add session && group_ok session || fail_code routing_failed || return 1
         [ -f "$ST/dns.saved" ] || "$NDC" tether dns list 2>/dev/null | bb awk '$1==112 {print $3}' | bb tr '\n' ' ' > "$ST/dns.saved"

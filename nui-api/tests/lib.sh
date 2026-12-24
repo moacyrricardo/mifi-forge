@@ -249,7 +249,7 @@ X
 echo "hostapd $*" >> "$W/calls.log"
 pf=""; conf=""; while [ $# -gt 0 ]; do case "$1" in -P) pf=$2; shift ;; -*) ;; *) conf=$1 ;; esac; shift; done
 cp "$conf" "$W/hostapd.conf.seen"
-p=$("$W/stubs/_spawn" hostapd "/system/bin/hostapd -B $conf"); echo "$p" > "$pf"
+p=$("$W/stubs/_spawn" hostapd "/system/bin/hostapd -B $conf"); [ -n "$pf" ] && echo "$p" > "$pf"; exit 0
 X
   cat > "$S/hostapd_cli" <<'X'
 #!/bin/sh

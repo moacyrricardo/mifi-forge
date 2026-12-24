@@ -800,6 +800,26 @@ t_guard_route_and_rule_repairs_must_verify() {
   has "$NUI/run/guard.last" "chain=iprule90"
 }
 
+t_renewal_with_new_dns_only_rebuilds_dns() {
+  # S6: a renewal that changes only the DNS servers used to keep dnsmasq, dns.cur and the "to" rules on
+  # the old ones
+  connect_home
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ ! -f "$NUI/run/repeater/lease.pending" ]    # an unchanged renewal is nothing to do
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns="192.168.1.53 9.9.9.9" "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ -f "$NUI/run/repeater/lease.pending" ]
+  : > "$W/calls.log"
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lease_renewed"
+  has "$W/calls.log" "^ndc tether dns set 192.168.1.53 9.9.9.9$"
+  has "$W/iprules" "^92:.*to 192.168.1.53 lookup 100"
+  has "$W/iprules" "^93:.*to 9.9.9.9 lookup 100"
+  hasnt "$W/iprules" "to 192.168.1.1 lookup"
+  eq "$(st dns.cur)" "192.168.1.53 9.9.9.9" "dns.cur"
+  hasnt "$W/calls.log" "addr flush dev wlan1"      # same address: wlan1 isn't re-addressed
+  ok session_up
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -817,7 +837,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui \
          t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
          t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
-         t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify; do
+         t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify \
+         t_renewal_with_new_dns_only_rebuilds_dns; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

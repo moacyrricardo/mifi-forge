@@ -656,7 +656,7 @@ owns the radio.
 | 5 | `insmod wlan.ko`, check `con_mode=0` | 15 s | `rmmod wlan` |
 | 6 | `iw dev wlan0 set type __ap`, then `iw dev wlan0 interface add wlan1 type __p2pcl` | 10 s | `iw dev wlan1 del`, `rmmod wlan` |
 | 7 | `wpa_supplicant -B -t -f <log> -iwlan1 -Dnl80211 -c<conf>` (`p2p_disabled=1`, **no `-d`**), wait for `COMPLETED`, read the channel | 30 s | `wpa_cli terminate` |
-| 8 | `busybox udhcpc -i wlan1 -s <script>`. The script only sets the address and writes `ip`, `router`, `subnet` and `dns`; it never touches the main table. **On a renewal whose subnet overlaps the LAN in effect, the script doesn't apply the new address:** it writes the lease to `run/repeater/lease.pending` and leaves the old address in place, so `wlan1` and `br0` never overlap. The renewal transaction applies it (see "LAN move") | 20 s | release the lease, clear the address |
+| 8 | `busybox udhcpc -i wlan1 -s <script>`. The script only sets the address and writes `ip`, `router`, `subnet` and `dns`; it never touches the main table. **On a renewal that changes the lease (address, subnet, router or DNS servers), the script doesn't apply it:** it writes the lease to `run/repeater/lease.pending` and leaves the old address in place, so `wlan1` and `br0` never overlap. The renewal transaction applies it (see "LAN move"), moving the LAN first if the new subnet overlaps it | 20 s | release the lease, clear the address |
 | 9 | If the upstream subnet overlaps the LAN, **move the LAN** (see "LAN move"); if no candidate is free, fail with `result=no_free_subnet` | 30 s | move the LAN back |
 | 10 | Write `/data/misc/wifi/nui-hostapd.conf` and start `/system/bin/hostapd` (see "Hotspot security"); wait for `AP-ENABLED` | 20 s | kill our `hostapd`, delete the config |
 | 11 | Routing and firewall (see "Routing"); point `dnsmasq` at the upstream DNS with `ndc tether dns set` | 10 s | remove rules, table and chains; restore the DNS servers |
@@ -834,7 +834,9 @@ happens.
 lock, it runs a **renewal transaction**, journalled like `start`:
 
 - Forward deadline 40 s: 30 s to move the LAN, then 10 s to apply the pending lease to `wlan1` and
-  rebuild table 100 and the `dnsmasq` upstreams. Its fallback (`stop`) has its own 90 s, so the
+  rebuild table 100 (including the pref-92+ `to <dns>` rules) and the `dnsmasq` upstreams. A renewal
+  that changes only the DNS servers runs the same transaction without a LAN move and without
+  re-addressing `wlan1`. Its fallback (`stop`) has its own 90 s, so the
   total is **130 s**.
 - If a free /24 exists, the LAN moves to it (steps 1–7 above), and `result=lan_moved_on_renewal`.
 - **If no /24 is free, or the renewal transaction fails,** it runs `stop` with

@@ -1000,7 +1000,8 @@ ensure_tick() { # one pass; returns 1 when the loop should end
   with_lock -n resume_path
   return 0
 }
-renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, apply it, rebuild table 100
+renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, apply it, rebuild table 100 and DNS
+  old=$(set -- $(rd "$ST/lease"); echo "$1/$2")
   set -- $(rd "$ST/lease.pending")
   jadd "renewal"
   T0=$(now)
@@ -1009,7 +1010,8 @@ renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, appl
     bb timeout 30 $SH_CMD "$SELF" __lanmove "$to" 8>&- 9>&- || { del "$ST/lease.pending"; : > "$ST/journal"; STOP_RESULT=renewal_failed stop_body; backoff_next; return 0; }
     res=lan_moved_on_renewal
   else res=lease_renewed; fi
-  "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$1/$2" dev wlan1 2>/dev/null
+  # the address is re-applied only when it changed (a DNS-only renewal keeps wlan1 as it is)
+  [ "$old" = "$1/$2" ] || { "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$1/$2" dev wlan1 2>/dev/null; }
   bb mv -f "$ST/lease.pending" "$ST/lease"
   rules del session; rules add session
   shift 4; [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }
@@ -1024,10 +1026,11 @@ dhcp_event() {
       len=$(mask2len "${subnet:-255.255.255.0}"); net=$(net_of "$ip" "$len")
       line="$ip $len $net/$len ${router%% *} $dns"
       if [ "$1" = renew ] && [ -s "$ST/lease" ]; then
-        set -- $(rd "$ST/lease")
-        if [ "$1 $3 $4" = "$ip $net/$len ${router%% *}" ]; then wr "$ST/lease" "$line"; return 0; fi
-        # Changed lease: never apply it here. If it overlaps the LAN, wlan1 and br0 would overlap;
-        # either way the renewal transaction (ensure) applies it and rebuilds table 100.
+        [ "$(rd "$ST/lease")" = "$line" ] && return 0
+        # Changed lease (address, subnet, router OR the DNS servers): never apply it here. If it overlaps
+        # the LAN, wlan1 and br0 would overlap; either way the renewal transaction (ensure) applies it and
+        # rebuilds table 100, its pref-92+ "to <dns>" rules and dnsmasq's upstreams (S6: a DNS-only
+        # change used to rewrite the lease here and leave all three on the old servers).
         wr "$ST/lease.pending" "$line"; log "dhcp: renewed lease changed, left for the renewal transaction"; return 0
       fi
       "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null

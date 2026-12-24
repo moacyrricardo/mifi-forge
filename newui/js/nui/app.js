@@ -14,6 +14,9 @@
     { id: 'mobile', icon: 'signal', label: 'Mobile network', group: 'Connection', tab: 'Network' },
     { id: 'sim', icon: 'sim', label: 'SIM card', group: 'Connection' },
     { id: 'sms', icon: 'mail', label: 'Messages', group: 'Connection' },
+    // Wi-Fi repeater (spec 001). Not on the phone tab bar (an open question in the spec); shown only
+    // when 3605 says repeater_installed.
+    { id: 'uplink', icon: 'globe', label: 'Internet source', group: 'Connection', needs: 'repeater' },
     { id: 'wifi', icon: 'wifi', label: 'Wi-Fi network', group: 'Wi-Fi', tab: 'Wi-Fi' },
     { id: 'devices', icon: 'devices', label: 'Connected devices', group: 'Wi-Fi', tab: 'Devices' },
     { id: 'battery', icon: 'battery', label: 'Battery', group: 'System' },
@@ -77,7 +80,7 @@
   }
   function renderChrome() {
     var side = '', grp = null;
-    ROUTES.forEach(function (r) {
+    ROUTES.filter(shown).forEach(function (r) {
       if (r.group && r.group !== grp) { grp = r.group; side += '<div class="nav-group">' + esc(t(grp)) + '</div>'; }
       side += '<a class="nav-item" href="#' + r.id + '" data-r="' + r.id + '">' + U.icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
     });
@@ -98,6 +101,7 @@
     $('#logoutBtn').innerHTML = U.icon('logout'); $('#logoutBtn').title = t('Sign out');
     markNav();
   }
+  function shown(r) { return r.needs !== 'repeater' || !!(NUI.repeater && NUI.repeater.repeater_installed); }
   function badge(id) {
     if (id === 'password' && U.ss('nui_defpw') === '1') return '<span class="badge bad">!</span>';
     if (id === 'devices' && NUI.clientCount != null) return '<span class="badge">' + NUI.clientCount + '</span>';
@@ -107,7 +111,7 @@
   var lastBadgeKey = null;
   NUI.refreshBadges = function () {
     // Only rebuild the nav when a badge actually changed (keeps focus, no DOM churn every poll).
-    var key = U.ss('nui_defpw') + '|' + NUI.clientCount + '|' + NUI.smsUnread;
+    var key = U.ss('nui_defpw') + '|' + NUI.clientCount + '|' + NUI.smsUnread + '|' + !!(NUI.repeater && NUI.repeater.repeater_installed);
     if (key === lastBadgeKey) return;
     lastBadgeKey = key; renderChrome();
   };
@@ -118,7 +122,7 @@
   function openSheet() {
     var root = $('#sheetRoot');
     var h = '<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-label="' + esc(t('More')) + '"><div class="grab"></div>';
-    ROUTES.filter(function (r) { return !r.tab; }).forEach(function (r) {
+    ROUTES.filter(function (r) { return !r.tab && shown(r); }).forEach(function (r) {
       h += '<a class="nav-item" href="#' + r.id + '" data-close>' + U.icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
     });
     var lang = W.NUI_I18N.lang;
@@ -185,6 +189,16 @@
   D.addEventListener('click', function (e) { if (!e.target.closest('.menu,[data-menu]')) U.$$('.menu.show').forEach(function (m) { m.classList.remove('show'); }); });
   D.addEventListener('keydown', function (e) { if (e.key === 'Escape') { U.$$('.menu.show').forEach(function (m) { m.classList.remove('show'); }); $('#sheetRoot') && ($('#sheetRoot').innerHTML = ''); } });
 
+  /* Wi-Fi repeater status (3605) for the nav, the Overview source strip and the Wi-Fi page channel row. */
+  NUI.repeater = null;
+  function pollRepeater() {
+    if (!API.mock && !API.sms.hasToken()) return Promise.resolve();
+    return API.repeater.status().then(function (r) { NUI.repeater = r; NUI.refreshBadges(); }, function (e) {
+      if (e && e.reply && e.reply.unavailable) { NUI.repeater = { repeater_installed: false }; NUI.refreshBadges(); }
+    });
+  }
+  NUI.pollRepeater = pollRepeater;
+
   NUI.smsUnread = 0;
   function pollSms() {
     if (!API.sms.hasToken()) return Promise.resolve();
@@ -197,6 +211,7 @@
     U.poll(pollRadio, 5000);
     setInterval(renderPills, 5000);
     U.poll(pollSms, 30000);
+    U.poll(pollRepeater, 30000);
   }
   if (D.readyState === 'loading') D.addEventListener('DOMContentLoaded', start); else start();
 })(window);

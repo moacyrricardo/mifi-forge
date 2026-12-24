@@ -12,11 +12,26 @@
  *                              first device call fails at the transport level, it falls back
  *                              to mock and says so in the demo bar. Once a device call has
  *                              succeeded, failures are reported as real outages, never faked.
+ *
+ * Device addresses: the Wi-Fi repeater can move the hotspot's LAN (spec 001 "LAN move") from
+ * 192.168.100.1 to 192.168.101.1–192.168.110.1. A page at ANY of them is the device: a failing
+ * call there is an outage, never mock data. The sidecar is reached at the page's own host;
+ * DEVICE_HOST is only the fallback for local development (file://, localhost).
  */
 (function (W) {
   'use strict';
   var DEVICE_HOST = '192.168.100.1';
   var K_MOCK = 'nui_mock', K_AUTO = 'nui_mock_auto', K_OK = 'nui_device_ok';
+  function isDeviceHost(h) {
+    var m = /^192\.168\.(\d+)\.1$/.exec(String(h || ''));
+    return !!m && +m[1] >= 100 && +m[1] <= 110;
+  }
+  function deviceHost() {
+    var h = location.hostname;
+    if (isDeviceHost(h)) return h;
+    if (location.protocol === 'file:' || !h || h === 'localhost' || /^127\./.test(h)) return DEVICE_HOST;
+    return h;
+  }
 
   function ss(k, v) {
     try {
@@ -62,6 +77,8 @@
   var listeners = [];
   var API = {
     DEVICE_HOST: DEVICE_HOST,
+    isDeviceHost: isDeviceHost,
+    get host() { return deviceHost(); },
     TransportError: TransportError,
     get mock() { return !!ss(K_MOCK); },
     get scenario() { return ss(K_MOCK); },
@@ -77,7 +94,7 @@
       for (var k in params) if (Object.prototype.hasOwnProperty.call(params, k)) body[k] = params[k];
       if (API.mock) return W.NUI_MOCK.handle(body);
       return xhr(body, opts.timeout || 20000).then(function (r) { ss(K_OK, '1'); return r; }, function (e) {
-        if (e.transport && location.hostname !== DEVICE_HOST && !ss(K_OK) && !opts.noFallback) {
+        if (e.transport && !isDeviceHost(location.hostname) && !ss(K_OK) && !opts.noFallback) {
           ss(K_MOCK, 'normal'); ss(K_AUTO, '1');
           listeners.forEach(function (f) { f(); });
           return W.NUI_MOCK.handle(body);
@@ -131,11 +148,11 @@
      Cross-origin to the port-80 UI, so kept a CORS "simple request" (text/plain, no custom
      headers) to avoid an OPTIONS preflight the busybox CGI doesn't answer. Token minted at
      login via 3000 and stored per tab; absent token / sidecar → features degrade cleanly. */
-  var SIDE = 'http://' + DEVICE_HOST + ':8088/cgi-bin/api';
-  function sxhr(body, timeout) {
+  function sideUrl() { return 'http://' + deviceHost() + ':8088/cgi-bin/api'; }
+  function sxhr1(body, timeout) {
     return new Promise(function (resolve, reject) {
       var x = new XMLHttpRequest();
-      try { x.open('POST', SIDE, true); } catch (e) { return reject(TransportError()); }
+      try { x.open('POST', sideUrl(), true); } catch (e) { return reject(TransportError()); }
       x.timeout = timeout || 15000;
       x.setRequestHeader('Content-Type', 'text/plain;charset=UTF-8');
       x.onload = function () {
@@ -147,6 +164,14 @@
       x.onerror = function () { reject(TransportError()); };
       x.ontimeout = function () { var e = TransportError('Timed out'); e.timeout = true; reject(e); };
       x.send(JSON.stringify(body));
+    });
+  }
+  /* The sidecar restarts on every LAN move and undo, so in-flight requests can fail: retry once after a
+     transport error before reporting it (timeouts are not retried: the request may still be running). */
+  function sxhr(body, timeout) {
+    return sxhr1(body, timeout).catch(function (e) {
+      if (!e.transport || e.timeout) throw e;
+      return new Promise(function (r) { setTimeout(r, 1500); }).then(function () { return sxhr1(body, timeout); });
     });
   }
   var SMS = {
@@ -182,6 +207,17 @@
   API.sms = SMS;
   // Battery (3501): live readings + 24 h history from the sidecar. Same token as Messages.
   API.battery = function () { return SMS._call(3501); };
+
+  /* ---- Wi-Fi repeater (sidecar 3601–3605, spec 001 §4). Same token as Messages. ----
+     3602/3604 answer {state:"switching"} only after acceptance; the hotspot then drops for a while.
+     Errors carry e.reply.busy / e.reply.busy_upgrade (an update is being installed). */
+  API.repeater = {
+    status: function () { return SMS._call(3605); },
+    scan: function () { return SMS._call(3601); },
+    join: function (ssid, password, hidden, mode) { return SMS._call(3602, { ssid: ssid, password: password || '', hidden: hidden ? 1 : 0, mode: mode || '' }); },
+    forget: function (ssid) { return SMS._call(3603, { ssid: ssid }); },
+    mode: function (mode) { return SMS._call(3604, { mode: mode }); }
+  };
 
   function normMac(s) { return String(s || '').trim().toUpperCase().replace(/-/g, ':'); }
   function normList(a) {

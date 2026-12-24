@@ -401,7 +401,14 @@ write_hostapd_conf() {
 # hostapd -B only daemonizes after the interface is set up, and it creates its control socket while
 # doing so: our live hostapd plus that socket means the AP is up. The MF800's stock hostapd_cli never
 # reported state=ENABLED for it (observed 2026-12-24), so "status" is only a fallback.
-hostapd_enabled() { [ -S "$WIFIDIR/nui-hostapd/wlan0" ] || "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'; }
+# The MF800's vendor hostapd ignores ctrl_interface ("ctrl_iface not configured!", observed
+# 2026-12-24), so there is no socket and hostapd_cli can't ask it. It logs "Setup of interface done"
+# after putting wlan0 into br0 in AP mode, so that bridge membership (with wlan0 in AP mode) is the
+# signal; a control socket or hostapd_cli status, where they exist, also count.
+hostapd_enabled() {
+  { "$IP" link show wlan0 2>/dev/null | bb grep -q "master br0" && "$IW" dev wlan0 info 2>/dev/null | bb grep -q "type AP"; } ||
+  [ -S "$WIFIDIR/nui-hostapd/wlan0" ] || "$HOSTAPD_CLI" -p "$WIFIDIR/nui-hostapd" -i wlan0 status 2>/dev/null | bb grep -q '^state=ENABLED'
+}
 # A killed hostapd leaves its control socket behind, and the next hostapd then refuses to start
 # ("ctrl_iface exists and seems to be in use", observed on the MF800): remove it on stop, and a stale
 # one (no hostapd of ours running) before every start.
@@ -582,8 +589,11 @@ r2() {
 # the vendor guard brings the stock AP back. If netd's hostapd is missing, restart it through netd and
 # put wlan0 back into the tethered bridge, which is what Android's tethering would have done.
 ap_unstick() {
-  netd_hostapd && return 0
-  log "stock AP missing after the broadcast: restarting it through netd (ndc softap startap)"
+  stock_verified && return 0
+  log "stock AP not back after the broadcast: restarting it through netd (ndc softap startap)"
+  # failed stock starts leave hostapd processes behind that would look like a running stock AP
+  for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || bb kill "$p" 2>/dev/null; done
+  driver_loaded || "$INSMOD" "$WLAN_KO" >/dev/null 2>&1
   "$NDC" softap startap >/dev/null 2>&1
   wait_for 5 netd_hostapd
   bb brctl addif br0 wlan0 >/dev/null 2>&1

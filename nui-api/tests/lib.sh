@@ -238,7 +238,8 @@ case "$*" in
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
   "softap stopap") for p in $(cat "$W/procs/hostapd" 2>/dev/null); do [ -d "$W/proc/$p" ] && ! grep -q nui-hostapd "$W/proc/$p/cmdline" 2>/dev/null && mv "$W/proc/$p" "$W/dead/$p"; done
                    rm -f "$W/tethered"; echo "214 0 Ok" ;;
-  "softap startap") "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
+  "softap startap") [ -f "$W/vendor_dead" ] && { echo "400 0 Softap failed"; exit 0; }   # the whole stock path is broken
+                    "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
                     echo "214 0 Ok" ;;
 esac
 exit 0

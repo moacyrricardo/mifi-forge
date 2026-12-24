@@ -1221,6 +1221,18 @@ Removing only the repeater while keeping the rest of mifi-forge is not provided 
   reloaded either way.
 - **The `com.mififorge.REPEATER` broadcast is unprotected,** like the vendor's own
   `com.android.Remote.SET.WIFI`. Acceptable on this device, which has no third-party apps.
+- **Fault windows accepted, not handled** (PR #4 review, judged not worth the complexity for a one-person
+  device with USB access, a reset button and the stock firmware as fallback). Each needs a crash, an I/O
+  failure or a file vanishing at a precise moment; recovery is a reboot or a re-run of `install.sh`:
+  - a request worker lost between answering "switching" and its first journal entry (leaves a stale
+    `mode.pending`);
+  - a crash between deleting the recovery file and writing `recovery.failed`;
+  - the saved-profile rename failing at commit (flash full or failing);
+  - short mode or forget changes not going through the durable commit record;
+  - the guard's "lift" (`ip link set wlan1 up`) failing after a verified fail-close;
+  - `ndc tether dns set` rejecting a renewal's DNS servers, or a renewal with no DNS servers;
+  - the upgrade checkpoint file disappearing from the PC between saving and rollback;
+  - the remaining deadline bookkeeping: commit and cleanup not on one shared absolute deadline.
 - **Untested:**
   - captive-portal upstream networks
   - WPA3-only upstream networks (unsupported by this build)
@@ -1463,6 +1475,28 @@ The rest were fixed, one commit each:
 Host tests: patcher 15, `repeater.sh` 55, `install-lib` 9, CGI 30, UI smoke 37. **None of these fixes has
 run on the MF800 yet.** `install.sh`'s full adb flow still isn't tested end to end; its decisions live in
 `install-lib.sh` and are.
+
+### PR #4 review triage (lightweight mode)
+
+From this review on, the project uses the spec workflow in **lightweight mode**. Reviewer findings are
+input, not a gate. Each is verified, then scored "does this happen in real use on this device?". Real
+ones are fixed with a test; theoretical fault windows go to Known Gaps in one line. The reasons: the
+hardware sessions found 15 real bugs that five spec-review rounds never predicted, and the review rounds
+kept finding new layers without converging.
+
+From the review of `0a0ce25`, three findings were real and fixed:
+- **S8, the real part:** step 4′ looked up `DL_4p` instead of `DL_4P`, so stopping the old uplink when
+  switching networks while repeating had 5 s instead of 15 s.
+- **S7:** a ladder restart where `wpa_supplicant` can't start left the session "not running", so
+  *Wi-Fi with 4G backup* never fell back to 4G. Such a session now counts as down: ladders keep counting,
+  and 3605 reports `active=none`. With the router merely switched off, `wpa_supplicant` stays alive
+  scanning, and the fallback already worked.
+- **S10:** after a successful install, a flaky second `adb pull` left no install record (repeater page
+  hidden). An APK this PC built or checkpointed is now recognised by its hash, and the record is read
+  back. An unreadable copy counts as "unsure", which keeps the scripts.
+
+S2, S3, S4, S5 and S6 from that review, and the rest of S8, are listed under Known Gaps ("Fault windows
+accepted, not handled").
 
 ### Change division
 

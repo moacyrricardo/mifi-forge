@@ -4,6 +4,11 @@
 #   build.sh --apk <stock MifiService.apk> [--out <file>] [--keys <dir>] [--version-code N]
 #   build.sh --verify-stock <apk>      only check the stock APK (MD5 + AOSP platform signer)
 #   build.sh --tools                   only check the host tools (java 17+, jarsigner; apktool is fetched)
+#   build.sh --verify-ours <apk> [--no-signer]
+#                                      check that an APK is our patched vendor app: non-empty, versionCode
+#                                      exactly $NUI_VERSION_CODE, the patch's broadcast in its code and (unless
+#                                      --no-signer) the AOSP platform signer. Needs python3 (+ keytool).
+#   build.sh --print-version-code      print the versionCode our builds carry
 #
 # The stock APK is never in git and never shipped: install.sh pulls it from the device
 # (adb pull /system/priv-app/MifiService.apk) and patches it on the PC at install time.
@@ -55,7 +60,21 @@ fetch() { # fetch <url> <sha256> <dest> [base64]
   echo "$2  $3" | sha256sum -c --quiet - || { mv "$3" "$3.bad"; die "checksum mismatch: $3"; }
 }
 
-APK=""; OUT="$HERE/build/MifiService-nui.apk"; KEYS=""; VC=1001
+# Our patched app's versionCode: the one value install.sh, uninstall.sh and the device-side checks
+# accept as ours (with the patch marker or the recorded APK hash; spec 001 §2, §7).
+NUI_VERSION_CODE=1001
+
+verify_ours() { # verify_ours <apk> [--no-signer]
+  [ -s "$1" ] || die "$1 is missing or empty" 4
+  command -v python3 >/dev/null || die "python3 not found" 3
+  why=$(python3 "$HERE/axml-versioncode.py" --ours "$1" "$NUI_VERSION_CODE") || die "${why#axml-versioncode: }" 4
+  [ "${2:-}" = --no-signer ] && return 0
+  command -v keytool >/dev/null || die "keytool not found (part of the JDK)" 3
+  c=$(cert_of "$1")
+  [ "$c" = "$CERT_SHA256" ] || die "signer is '$c', expected the AOSP platform test key" 4
+}
+
+APK=""; OUT="$HERE/build/MifiService-nui.apk"; KEYS=""; VC=$NUI_VERSION_CODE
 while [ $# -gt 0 ]; do
   case "$1" in
     --apk) APK=$2; shift ;;
@@ -64,6 +83,8 @@ while [ $# -gt 0 ]; do
     --version-code) VC=$2; shift ;;
     --verify-stock) verify_stock "$2"; echo "mifiservice-patch: stock APK checks out"; exit 0 ;;
     --tools) tools; echo "mifiservice-patch: host tools present"; exit 0 ;;
+    --verify-ours) verify_ours "$2" "${3:-}"; echo "mifiservice-patch: our patched vendor app (versionCode $NUI_VERSION_CODE)"; exit 0 ;;
+    --print-version-code) echo "$NUI_VERSION_CODE"; exit 0 ;;
     -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
     *) die "unknown option: $1" ;;
   esac

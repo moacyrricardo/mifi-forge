@@ -293,7 +293,15 @@ the repeater is skipped with a message naming what is missing, and the install s
 
 **Recovery checkpoint:** before `pm install -r`, the stock APK and its checksum are saved on the PC
 (`webui-backup/mifiservice-apk-stock/`). On an upgrade, the currently installed patched APK is also
-saved (`webui-backup/mifiservice-apk-nui/`). The step is logged. If anything after that point fails:
+saved (`webui-backup/mifiservice-apk-nui/`), but only after the pulled copy is **verified**: non-empty,
+our patched app (`build.sh --verify-ours`: our `versionCode`, the patch's broadcast in its code, the
+AOSP platform signer). Each copy is named by its SHA-256 (`MifiService-nui-<sha256>.apk`, listed in
+`SHA256SUMS`), so an upgrade never overwrites an earlier one, and `LAST_GOOD` names the last copy seen
+working (stock verified with it installed: the previous app at the handoff check, the new one once
+it verifies). **If the pull or the verification fails, the upgrade is aborted**: the installed
+package is left as is and the install reports `skipped: no verified checkpoint of the installed
+patched app (<why>)`; the resume (step 5 above) still runs. The step is logged. If anything after
+that point fails:
 
 1. `repeater.sh stop` runs **first**, so the flag is gone and the LAN is back on 192.168.100.0/24
    before the vendor app changes underneath it. On an upgrade it has already run, and the hold is

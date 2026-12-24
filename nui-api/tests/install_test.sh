@@ -27,7 +27,15 @@ adb() {
   echo "adb $*" >> "$W/install.log"
   case "$1" in
     install) [ -f "$W/adb_install_fails" ] && return 1; pkg_set /data/app/com.mifiservice.hello-1.apk "$(cat "$3.vc")" ;;
+    pull) [ -f "$W/pull_fails" ] && return 1; cp "$W/device.apk" "$3" ;;   # the installed APK on the device
   esac
+}
+# build.sh --verify-ours stand-in: an "APK" is ours when its first line is "ours" (the real check, on real
+# APKs, is covered by test_patch_mifiservice.py)
+ckpt_world() {
+  PATCH="$W/patch"; TMPD="$W/tmpd"; CKPT_DIR="$W/webui-backup/mifiservice-apk-nui"; mkdir -p "$PATCH" "$TMPD"
+  printf '#!/bin/sh\n[ "$1" = --verify-ours ] && head -1 "$2" | grep -qx ours && exit 0\necho "mifiservice-patch: not our patched vendor app" >&2; exit 4\n' > "$PATCH/build.sh"
+  chmod 755 "$PATCH/build.sh"
 }
 connect_home() {
   add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
@@ -97,8 +105,44 @@ t_rollback_failure_is_reported() {
   case "$REP_PKG" in "ROLLBACK FAILED: the vendor app is still at /data/app/"*) ;; *) t_fail "REP_PKG: $REP_PKG" ;; esac
 }
 
+t_checkpoints_are_named_by_hash_and_kept() {
+  # S2: every upgrade used to overwrite MifiService-nui-v1001.apk. Now each verified copy keeps its own name.
+  ckpt_world
+  printf 'ours\nbuild A\n' > "$W/device.apk"
+  ok checkpoint_installed /data/app/com.mifiservice.hello-1.apk
+  a=$CKPT_NUI; sha_a=$(sha256sum "$W/device.apk" | cut -c1-64)
+  eq "$a" "$CKPT_DIR/MifiService-nui-$sha_a.apk" "named by its SHA-256"
+  ckpt_mark_good "$a"
+  printf 'ours\nbuild B\n' > "$W/device.apk"
+  ok checkpoint_installed /data/app/com.mifiservice.hello-1.apk
+  ok [ "$CKPT_NUI" != "$a" ]
+  ok [ -f "$a" ]                                   # the earlier good copy is still there
+  eq "$(cat "$CKPT_DIR/LAST_GOOD")" "MifiService-nui-$sha_a.apk" "LAST_GOOD until the next one is seen working"
+  (cd "$CKPT_DIR" && sha256sum -c --quiet SHA256SUMS) || t_fail "SHA256SUMS doesn't verify"
+  eq "$(wc -l < "$CKPT_DIR/SHA256SUMS")" 2 "two checkpoints listed"
+  ok checkpoint_installed /data/app/com.mifiservice.hello-1.apk   # the same copy again: listed once
+  eq "$(wc -l < "$CKPT_DIR/SHA256SUMS")" 2 "no duplicate entry"
+}
+
+t_checkpoint_refuses_a_bad_pull() {
+  ckpt_world
+  touch "$W/pull_fails"
+  no checkpoint_installed /data/app/x.apk
+  eq "$CKPT_NUI" "" "no checkpoint after a failed pull"
+  eq "$CKPT_WHY" "adb pull /data/app/x.apk failed" "why"
+  rm "$W/pull_fails"; : > "$W/device.apk"
+  no checkpoint_installed /data/app/x.apk
+  eq "$CKPT_WHY" "the copy is missing or empty" "empty pull"
+  printf 'vendor\n' > "$W/device.apk"
+  no checkpoint_installed /data/app/x.apk
+  eq "$CKPT_WHY" "not our patched vendor app" "verification"
+  eq "$CKPT_NUI" "" "still no checkpoint"
+  [ ! -d "$CKPT_DIR" ] || eq "$(ls "$CKPT_DIR" | wc -l)" 0 "nothing saved"
+}
+
 for t in t_fresh_rollback_with_broken_ui t_upgrade_rollback_with_broken_ui t_rollback_after_plain_stop_left_ui_only_recovery \
-         t_rollback_refused_reports_truthfully t_rollback_failure_is_reported; do
+         t_rollback_refused_reports_truthfully t_rollback_failure_is_reported \
+         t_checkpoints_are_named_by_hash_and_kept t_checkpoint_refuses_a_bad_pull; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

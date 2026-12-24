@@ -178,27 +178,36 @@ if [ "$CLASS" != other ]; then
     cp "$TMPD/stock.apk" webui-backup/mifiservice-apk-stock/MifiService.apk
     (cd webui-backup/mifiservice-apk-stock && sha256sum MifiService.apk > SHA256SUMS)
     CKPT_NUI=""
-    if [ "$CLASS" = upgrade ]; then
-      CKPT_NUI=webui-backup/mifiservice-apk-nui/MifiService-nui-v$V0.apk
-      adb pull "$P0" "$CKPT_NUI" >/dev/null 2>&1 || CKPT_NUI=""
-    fi
-    say "Recovery checkpoint saved in webui-backup/ (stock APK${CKPT_NUI:+ and the installed patched APK})."
-    for b in iw wpa_supplicant wpa_cli wpa_passphrase; do eval "adb push \"\$BIN_$b\" /data/local/nui/bin/$b" >/dev/null; done
-    dev "chmod 755 /data/local/nui/bin/iw /data/local/nui/bin/wpa_supplicant /data/local/nui/bin/wpa_cli /data/local/nui/bin/wpa_passphrase"
-    if ! handoff_ok; then
-      REP_STATUS="skipped: device not in stock handoff"; warn "The device isn't in a verified stock handoff: leaving the vendor app untouched."
-    elif ! adb install -r "$TMPD/MifiService-nui.apk" >/dev/null 2>&1; then
-      rollback "pm install failed"
+    # On an upgrade the installed patched app is the way back: pulled, verified (ours, AOSP platform signer)
+    # and kept under its SHA-256. Without a verified copy the upgrade is aborted and the package left as is,
+    # since a rollback would otherwise land on stock (S2).
+    if [ "$CLASS" = upgrade ] && ! checkpoint_installed "$P0"; then
+      REP_STATUS="skipped: no verified checkpoint of the installed patched app ($CKPT_WHY)"
+      REP_PKG="kept the installed patched app (versionCode $V0)"
+      warn "Couldn't checkpoint the installed patched app ($CKPT_WHY): leaving the vendor app untouched."
     else
-      dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
-      # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
-      dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
-      P1=$(pkg_path); V1=$(pkg_vc)
-      # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
-      if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && stock_ok_wait 60; then
-        REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+      say "Recovery checkpoint saved in webui-backup/ (stock APK${CKPT_NUI:+ and the installed patched APK as ${CKPT_NUI##*/}})."
+      for b in iw wpa_supplicant wpa_cli wpa_passphrase; do eval "adb push \"\$BIN_$b\" /data/local/nui/bin/$b" >/dev/null; done
+      dev "chmod 755 /data/local/nui/bin/iw /data/local/nui/bin/wpa_supplicant /data/local/nui/bin/wpa_cli /data/local/nui/bin/wpa_passphrase"
+      if ! handoff_ok; then
+        REP_STATUS="skipped: device not in stock handoff"; warn "The device isn't in a verified stock handoff: leaving the vendor app untouched."
       else
-        rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"
+        [ -z "$CKPT_NUI" ] || ckpt_mark_good "$CKPT_NUI" || true   # stock is verified with it installed
+        if ! adb install -r "$TMPD/MifiService-nui.apk" >/dev/null 2>&1; then
+          rollback "pm install failed"
+        else
+          dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
+          # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
+          dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
+          P1=$(pkg_path); V1=$(pkg_vc)
+          # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
+          if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && stock_ok_wait 60; then
+            REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+            { ckpt_save "$TMPD/MifiService-nui.apk" && ckpt_mark_good "$CKPT_NUI"; } || warn "Couldn't keep a checkpoint of the new patched app ($CKPT_WHY)."
+          else
+            rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"
+          fi
+        fi
       fi
     fi
   else

@@ -8,6 +8,11 @@ the binary XML instead. Run it on the UNSIGNED apk, before jarsigner.
     axml-versioncode.py <apk> <versionCode>      rewrite in place; refuses unless exactly one
                                                  versionCode attribute (an int) is found on <manifest>
     axml-versioncode.py --read <apk>             print the current versionCode
+    axml-versioncode.py --ours <apk> <versionCode>
+                                                 exit 0 only if the APK is our patched vendor app: its
+                                                 versionCode is exactly <versionCode> and a classes*.dex
+                                                 carries the patch's broadcast (com.mififorge.REPEATER);
+                                                 otherwise print why and exit 1
 
 Standard library only.
 """
@@ -78,7 +83,31 @@ def find_version(buf):
     return hits[0]
 
 
+PATCH_MARK = b"com.mififorge.REPEATER"   # patch-mifiservice.py's ACTION: only our patched app has it
+
+
+def ours(apk, want):
+    try:
+        with zipfile.ZipFile(apk) as z:
+            vc = find_version(z.read("AndroidManifest.xml"))[1]
+            if vc != want:
+                return "versionCode is %d, ours is %d" % (vc, want)
+            if not any(PATCH_MARK in z.read(n) for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")):
+                return "no %s in its code (not our patch)" % PATCH_MARK.decode()
+    except (zipfile.BadZipFile, KeyError, OSError, struct.error) as e:
+        return "not a readable APK (%s)" % e
+    except SystemExit as e:
+        return str(e)
+    return None
+
+
 def main(argv):
+    if len(argv) == 4 and argv[1] == "--ours":
+        why = ours(argv[2], int(argv[3]))
+        if why:
+            print("axml-versioncode: " + why)
+            return 1
+        return 0
     if len(argv) == 3 and argv[1] == "--read":
         with zipfile.ZipFile(argv[2]) as z:
             print(find_version(z.read("AndroidManifest.xml"))[1])

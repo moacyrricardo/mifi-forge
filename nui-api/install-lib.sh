@@ -3,8 +3,39 @@
 # and `adb` replaced by test functions. Nothing here runs on load.
 #
 # Uses install.sh's: dev, adb, say, warn, and the globals R (repeater.sh on the device), CLASS, HOLD,
-# CKPT_NUI, V0, REP_STATUS, REP_PKG.
+# CKPT_NUI, V0, REP_STATUS, REP_PKG, PATCH (nui-api/mifiservice-patch) and TMPD.
 STOCK_POLL=${STOCK_POLL:-5}
+CKPT_DIR=${CKPT_DIR:-webui-backup/mifiservice-apk-nui}
+
+# ---- recovery checkpoint of the installed patched app (S2)
+# Every verified copy is kept under its own SHA-256 (MifiService-nui-<sha256>.apk, listed in SHA256SUMS),
+# so an upgrade never overwrites the last good copy; LAST_GOOD names the last one seen working (stock
+# verified with it installed).
+# ckpt_save <local apk>: verify it is our patched app (non-empty, versionCode, patch marker, AOSP platform
+# signer: build.sh --verify-ours), store it, set CKPT_NUI. On failure CKPT_WHY says why and CKPT_NUI is "".
+CKPT_WHY=""
+ckpt_save() {
+  CKPT_NUI=""; CKPT_WHY=""
+  local sha f
+  [ -s "$1" ] || { CKPT_WHY="the copy is missing or empty"; return 1; }
+  "$PATCH/build.sh" --verify-ours "$1" >/dev/null 2>"$TMPD/ours.err" \
+    || { CKPT_WHY="$(tail -1 "$TMPD/ours.err" | sed 's/^mifiservice-patch: //')"; return 1; }
+  sha=$(sha256sum "$1" | cut -c1-64); f="$CKPT_DIR/MifiService-nui-$sha.apk"
+  mkdir -p "$CKPT_DIR"
+  [ -f "$f" ] || { cp "$1" "$f.part" && mv "$f.part" "$f"; } || { CKPT_WHY="couldn't write $f"; return 1; }
+  [ "$(sha256sum "$f" | cut -c1-64)" = "$sha" ] || { CKPT_WHY="the saved copy $f doesn't match"; return 1; }
+  grep -q "  ${f##*/}\$" "$CKPT_DIR/SHA256SUMS" 2>/dev/null || echo "$sha  ${f##*/}" >> "$CKPT_DIR/SHA256SUMS"
+  CKPT_NUI=$f
+}
+# checkpoint_installed <device path>: pull the installed patched app and ckpt_save it
+checkpoint_installed() {
+  CKPT_NUI=""; CKPT_WHY=""
+  rm -f "$TMPD/installed.apk"
+  adb pull "$1" "$TMPD/installed.apk" >/dev/null 2>&1 || { CKPT_WHY="adb pull $1 failed"; return 1; }
+  ckpt_save "$TMPD/installed.apk"
+}
+# ckpt_mark_good <checkpoint file>: record it as the last verified-working patched app
+ckpt_mark_good() { [ -f "$1" ] && echo "${1##*/}" > "$CKPT_DIR/LAST_GOOD"; }
 
 pkg_path() { dev pm path com.mifiservice.hello | sed -n 's/^package://p' | head -1; }
 pkg_vc() { dev dumpsys package com.mifiservice.hello | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }

@@ -5,13 +5,17 @@ The fixture is written here from scratch: it only reproduces the anchor shapes t
 never vendor code. The real APK is never used.   Run: python3 nui-api/tests/test_patch_mifiservice.py
 """
 import os
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PATCH = os.path.join(HERE, "..", "mifiservice-patch", "patch-mifiservice.py")
+AXML = os.path.join(HERE, "..", "mifiservice-patch", "axml-versioncode.py")
+BUILD = os.path.join(HERE, "..", "mifiservice-patch", "build.sh")
 
 WAC = """.class public Lcom/mifiservice/device/WifiApController;
 .super Ljava/lang/Object;
@@ -192,6 +196,82 @@ class PatchTests(unittest.TestCase):
     def test_version_code_must_exceed_stock(self):
         make_tree(self.root)
         self.assertEqual(run(self.root, "--version-code", "1").returncode, 2)
+
+
+def binary_manifest(version_code):
+    """A minimal binary AndroidManifest.xml: a UTF-8 string pool and <manifest versionCode=N>."""
+    names = [b"manifest", b"versionCode"]
+    data = b"".join(bytes([len(n), len(n)]) + n + b"\0" for n in names)
+    data += b"\0" * (-len(data) % 4)
+    hsize = 28
+    sstart = hsize + 4 * len(names)
+    offs, o = [], 0
+    for n in names:
+        offs.append(o); o += len(n) + 3
+    pool = struct.pack("<HHIIIIII", 0x0001, hsize, sstart + len(data), len(names), 0, 1 << 8, sstart, 0)
+    pool += struct.pack("<%dI" % len(names), *offs) + data
+    attr = struct.pack("<IIIHBBI", 0xFFFFFFFF, 1, 0xFFFFFFFF, 8, 0, 0x10, version_code)
+    ext = struct.pack("<IIHHHHHH", 0xFFFFFFFF, 0, 20, 20, 1, 0, 0, 0)
+    elem = struct.pack("<HHIII", 0x0102, 16, 16 + len(ext) + len(attr), 1, 0xFFFFFFFF) + ext + attr
+    body = pool + elem
+    return struct.pack("<HHI", 0x0003, 8, 8 + len(body)) + body
+
+
+def make_apk(path, version_code=1001, dex=b"dex\n035\0...com.mififorge.REPEATER..."):
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("AndroidManifest.xml", binary_manifest(version_code))
+        z.writestr("classes.dex", dex)
+
+
+class TestOurApk(unittest.TestCase):
+    """axml-versioncode.py --ours and build.sh --verify-ours (spec 001 S2/S9: what counts as our app)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.apk = os.path.join(self.tmp.name, "a.apk")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def ours(self):
+        return subprocess.run([sys.executable, AXML, "--ours", self.apk, "1001"], capture_output=True, text=True)
+
+    def verify(self):
+        return subprocess.run(["sh", BUILD, "--verify-ours", self.apk, "--no-signer"], capture_output=True, text=True)
+
+    def test_read_synthetic_manifest(self):
+        make_apk(self.apk, 1001)
+        r = subprocess.run([sys.executable, AXML, "--read", self.apk], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "1001")
+
+    def test_our_patched_app(self):
+        make_apk(self.apk)
+        self.assertEqual(self.ours().returncode, 0)
+        self.assertEqual(self.verify().returncode, 0)
+
+    def test_other_version_code_is_not_ours(self):
+        make_apk(self.apk, 1002)
+        r = self.ours()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("versionCode is 1002", r.stdout)
+        self.assertEqual(self.verify().returncode, 4)
+
+    def test_vendor_update_without_the_patch_is_not_ours(self):
+        make_apk(self.apk, 1001, dex=b"dex\n035\0vendor code only")
+        self.assertIn("not our patch", self.ours().stdout)
+        self.assertEqual(self.verify().returncode, 4)
+
+    def test_empty_or_broken_file_is_not_ours(self):
+        open(self.apk, "w").close()
+        self.assertEqual(self.verify().returncode, 4)
+        with open(self.apk, "w") as f:
+            f.write("not a zip")
+        self.assertEqual(self.ours().returncode, 1)
+        self.assertEqual(self.verify().returncode, 4)
+
+    def test_build_prints_our_version_code(self):
+        r = subprocess.run(["sh", BUILD, "--print-version-code"], capture_output=True, text=True)
+        self.assertEqual(r.stdout.strip(), "1001")
 
 
 if __name__ == "__main__":

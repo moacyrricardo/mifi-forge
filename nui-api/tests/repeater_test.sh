@@ -734,6 +734,72 @@ t_request_refused_while_journal_is_not_empty() {
   ok [ ! -f "$NUI/run/repeater/mode.pending" ]
 }
 
+drop_boundary_hooks() {
+  grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"
+  grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"
+}
+t_guard_failclose_needs_wlan1_really_down() {
+  # S5: failing closed used to report wlan1_down=1 whether or not "ip link set wlan1 down" took
+  connect_home
+  drop_boundary_hooks; touch "$W/ipt_hang" "$W/iplink_fail"
+  RULES_TIMEOUT=1 GUARD_FAILS=1; export RULES_TIMEOUT GUARD_FAILS
+  no rep guard --once
+  ok [ ! -f "$W/net/wlan1/down" ]
+  has "$NUI/run/guard.failclosed" "wlan1_down=0 .*complete=0"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state while wlan1 won't go down"
+  has "$NUI/run/guard.last" "event=failclose_incomplete"
+  has "$NUI/run/repeater.log" "wlan1 is still up (retrying)"
+  rm "$W/iplink_fail"
+  no rep guard --once                              # the next pass retries, and this time it takes
+  ok [ -f "$W/net/wlan1/down" ]
+  has "$NUI/run/guard.failclosed" "wlan1_down=1 .*complete=1"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" failclosed "3605 guard_state once wlan1 is down"
+  rm "$W/ipt_hang"; unset RULES_TIMEOUT GUARD_FAILS
+  rep guard --once
+  ok [ ! -f "$NUI/run/guard.failclosed" ]
+  ok [ ! -f "$W/net/wlan1/down" ]
+}
+
+t_guard_failclose_needs_rule_89() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  rep stop >/dev/null
+  grep -v 'nui_nocell$' "$W/ipt/filter/FORWARD" > "$W/x"; mv "$W/x" "$W/ipt/filter/FORWARD"
+  touch "$W/ipt_hang" "$W/iprule_fail"
+  RULES_TIMEOUT=1 GUARD_FAILS=1; export RULES_TIMEOUT GUARD_FAILS
+  no rep guard --once
+  hasnt "$W/iprules" "^89:"
+  has "$NUI/run/guard.failclosed" "br0_unreachable=0 complete=0"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state without rule 89"
+  rm "$W/iprule_fail"
+  no rep guard --once
+  has "$W/iprules" "^89:"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" failclosed "3605 guard_state with rule 89"
+  unset RULES_TIMEOUT GUARD_FAILS
+}
+
+t_guard_route_and_rule_repairs_must_verify() {
+  # S5: a re-added route was never checked, and an ip rule was logged "repaired" before its check
+  connect_home
+  grep -v '^default via' "$W/routes100" > "$W/x"; mv "$W/x" "$W/routes100"
+  touch "$W/route_fail"
+  no rep guard --once                              # the route didn't come back: pass incomplete
+  eq "$(cat "$NUI/run/guard.fails")" 1 "incomplete passes"
+  hasnt "$NUI/run/repeater.log" "re-added table-100 route"
+  has "$NUI/run/repeater.log" "re-adding table-100 route default via did not verify"
+  rm "$W/route_fail"
+  rep guard --once
+  has "$W/routes100" "default via 192.168.1.1 dev wlan1"
+  ok [ ! -f "$NUI/run/guard.fails" ]
+  sed -i '/^90:/d' "$W/iprules"; touch "$W/iprule_fail"
+  no rep guard --once
+  hasnt "$NUI/run/guard.last" "chain=iprule90"     # never reported as repaired
+  has "$NUI/run/repeater.log" "re-adding ip rule 90 did not verify"
+  rm "$W/iprule_fail"
+  rep guard --once
+  has "$NUI/run/guard.last" "chain=iprule90"
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -750,7 +816,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours \
          t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui \
          t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
-         t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty; do
+         t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
+         t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

@@ -496,7 +496,8 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
   hooked in yet", which the next pass repairs.
 - **Repair that can't complete (S5).** A pass is **incomplete** when `rules.lock` isn't free within
   its 1 s, when its critical section hits the 1 s timeout, or when a repair doesn't verify (the
-  rebuilt chain or ip rule is checked again). Then:
+  rebuilt chain, ip rule or table-100 route is checked again; a repair is logged and reported in
+  `guard.last` only once it verifies). Then:
   - The guard logs it (the first one of a run), counts it in `run/guard.fails`, and **retries on
     every pass** (every 2 s); `3605` reports `guard_state=degraded`.
   - After **2 incomplete passes in a row** it **fails closed**, using neither iptables nor
@@ -504,9 +505,12 @@ restarts it if it has died). It runs every **2 s**, independent of the radio loc
     `ip link set wlan1 down` (nothing from upstream reaches any listener, and nothing is forwarded);
     while `nui_nocell` is wanted, `ip rule add iif br0 unreachable pref 89` (forwarding from the
     hotspot stops; the device's own addresses, so the UI, DHCP and DNS, are still matched first by
-    the `local` table). It writes `run/guard.failclosed`, logs it, and records
-    `event=failclosed` in `guard.last`; `3605` reports `guard_state=failclosed` and the UI shows
-    "Uplink paused for safety".
+    the `local` table). **Each action counts only once it verifies** (`wlan1` no longer `UP`; rule 89
+    present). It writes `run/guard.failclosed`, logs it, and records `event=failclosed` in
+    `guard.last`; `3605` reports `guard_state=failclosed` and the UI shows "Uplink paused for
+    safety". If an action doesn't verify, `guard.failclosed` says `complete=0`, `guard.last` records
+    `event=failclose_incomplete`, `3605` keeps `guard_state=degraded`, and every pass retries it
+    (switches and the watchdog's ladder stay refused meanwhile).
   - While failed closed: it keeps retrying every pass; no switch starts (`result=guard_failclosed`,
     nothing touched); a running switch fails at its next step and recovers (R1 is refused too, so
     it ends on the stock fallback); the watchdog's ladder doesn't bring the uplink back.

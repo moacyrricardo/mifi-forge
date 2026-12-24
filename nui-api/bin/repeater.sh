@@ -298,12 +298,20 @@ rules_cs_body() {
           printf '%s %s\n' "$c" "$(bb date +%s)" >> "$RUN/.seen.$$"
         fi
       done
+      # ip rules and table-100 routes: a repair is logged (and the pass counts as complete) only once
+      # it verifies (S5)
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" || { "$IP" rule add $sel pref "$pref" 2>/dev/null; log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
-                               iprule_ok "$pref" || : > "$RUN/.gbad.$$"; }
+        iprule_ok "$pref" && continue
+        "$IP" rule add $sel pref "$pref" 2>/dev/null
+        if iprule_ok "$pref"; then
+          log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
+        else log "guard: re-adding ip rule $pref did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
-        route_ok $spec || { "$IP" route replace $spec table 100 2>/dev/null; log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"; }
+        route_ok $spec && continue
+        "$IP" route replace $spec table 100 2>/dev/null
+        if route_ok $spec; then log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"
+        else log "guard: re-adding table-100 route $(echo $spec | bb awk '{print $1, $2}') did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; }
       [ -f "$RUN/.gbad.$$" ] && { del "$RUN/.gbad.$$"; return 1; } ;;   # a repair that didn't verify: pass incomplete
@@ -316,6 +324,10 @@ rules() {
     bb timeout "$RULES_TIMEOUT" $SH_CMD "$SELF" __rules "$@" 8>&- 9>&-
   ) 8>"$RLOCK"
 }
+wlan1_up() { "$IP" link show wlan1 2>/dev/null | bb grep -q '[<,]UP[,>]'; }
+# Failed closed for real: guard.failclosed exists and every action it needed verified (complete=0 means
+# an action didn't take and is retried; a file without the field predates it and counts as complete).
+fc_complete() { [ -f "$GFC" ] && ! bb grep -q 'complete=0' "$GFC"; }
 # guard_pass: one rule-guard pass, and what happens when the repair itself can't complete (S5).
 # A pass is incomplete when rules.lock isn't free within 1 s, the critical section hits its 1 s
 # timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS
@@ -323,7 +335,9 @@ rules() {
 # is stuck): wlan1 goes down while the boundary is wanted (nothing from upstream reaches any listener),
 # and while nui_nocell is wanted an ip rule (pref 89, iif br0 unreachable) stops forwarding from the
 # hotspot (the device's own addresses, the UI, DHCP and DNS stay local). Reported in guard.last and
-# 3605 (guard_state). Both are lifted by the first complete pass.
+# 3605 (guard_state). Each action is verified (wlan1 no longer UP, rule 89 present) before it counts:
+# until both are, guard.failclosed says complete=0, guard_state stays "degraded" and every pass retries
+# them. Both are lifted by the first complete pass.
 guard_pass() {
   RLW=1 rules check; rc=$?
   if [ $rc = 0 ]; then
@@ -338,13 +352,24 @@ guard_pass() {
   fi
   n=$(( $(rd "$RUN/guard.fails" || echo 0) + 1 )); wr "$RUN/guard.fails" "$n"
   [ "$n" = 1 ] && log "guard: pass incomplete (rc=$rc): retrying every $GUARD_PERIOD s"
-  if [ "$n" -ge "$GUARD_FAILS" ] && [ ! -f "$GFC" ]; then
-    w=0; c=0
-    if bb grep -q '^boundary ' "$WANT" 2>/dev/null && has_if wlan1; then "$IP" link set wlan1 down 2>/dev/null; w=1; fi
-    if bb grep -q '^nocell ' "$WANT" 2>/dev/null; then "$IP" rule add iif br0 unreachable pref 89 2>/dev/null; c=1; fi
-    wr "$GFC" "since=$(bb date +%s) wlan1_down=$w br0_unreachable=$c"
-    log "guard: $n incomplete passes in a row: failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
-    wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+  if [ "$n" -ge "$GUARD_FAILS" ] && ! fc_complete; then
+    w=0; c=0; done_=1
+    since=$(bb sed -n 's/^since=\([0-9]*\).*/\1/p' "$GFC" 2>/dev/null); [ -n "$since" ] || since=$(bb date +%s)
+    if bb grep -q '^boundary ' "$WANT" 2>/dev/null && has_if wlan1; then
+      "$IP" link set wlan1 down 2>/dev/null
+      if wlan1_up; then done_=0; log "guard: failing closed: wlan1 is still up (retrying)"; else w=1; fi
+    fi
+    if bb grep -q '^nocell ' "$WANT" 2>/dev/null; then
+      iprule_ok 89 || "$IP" rule add iif br0 unreachable pref 89 2>/dev/null
+      if iprule_ok 89; then c=1; else done_=0; log "guard: failing closed: ip rule 89 did not verify (retrying)"; fi
+    fi
+    wr "$GFC" "since=$since wlan1_down=$w br0_unreachable=$c complete=$done_"
+    if [ "$done_" = 1 ]; then
+      log "guard: $n incomplete passes in a row: failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
+      wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+    else
+      wr "$RUN/guard.last" "event=failclose_incomplete fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+    fi
   fi
   return 1
 }
@@ -1051,7 +1076,7 @@ status_body() {
   if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
   if [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
   elif resume_blocked; then echo "resume_blocked=recovery_failed"; else echo "resume_blocked="; fi
-  if [ -f "$GFC" ]; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
+  if fc_complete; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ] || [ -f "$GFC" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
   echo "guard_last=$(rd "$RUN/guard.last")"
   echo "watchdog_last=$(rd "$RUN/watchdog.last")"
   echo "clients=$(bb awk '$6=="br0" && $3=="0x2"' "$ARP" 2>/dev/null | bb wc -l)"

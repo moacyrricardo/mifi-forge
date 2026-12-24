@@ -53,20 +53,26 @@ fi
 
 # --- 2b. Wi-Fi repeater: classify the device BEFORE changing anything on it (spec 001 §2) ---
 #   fresh:   the installed com.mifiservice.hello is the /system copy at versionCode 1
-#   upgrade: it is our update (a /data/app update at our versionCode >= 1000; an update of a /system app
-#            must carry the system copy's signer, the AOSP platform test key, so that also proves the signer)
+#   upgrade: it is our update: a /data/app update at exactly our versionCode (build.sh's NUI_VERSION_CODE)
+#            that matches the hash recorded on the device at the last install, or carries our patch
+#            (pkg_is_ours, nui-api/install-lib.sh); never just "some update with a high versionCode" (S9)
 #   other:   anything else -> the repeater is skipped with a warning
-NUI_VC_MIN=1000
 R=/data/local/nui/bin/repeater.sh
-REP_STATUS=""; REP_PKG=""; REP_SESSION=""; HOLD=""
+REP_STATUS=""; REP_PKG=""; REP_SESSION=""; HOLD=""; KEEP_SCRIPTS=0
+TMPD=$(mktemp -d); trap 'rm -f "${TMPD:?}"/*.apk "${TMPD:?}"/*.err "${TMPD:?}"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
 CLASS=other; P0=$(pkg_path); V0=$(pkg_vc)
 case "$P0" in
   /system/*) [ "$V0" = 1 ] && CLASS=fresh ;;
-  /data/app/*) [ "${V0:-0}" -ge "$NUI_VC_MIN" ] 2>/dev/null && CLASS=upgrade ;;
+  /data/app/*) pkg_is_ours "$P0" "$V0" && CLASS=upgrade ;;
 esac
 [ "$CLASS" = upgrade ] && ! dev "[ -f $R ] && echo y" | grep -q y && CLASS=other   # our app update without our scripts
 say "Wi-Fi repeater: device is '$CLASS' (vendor app at ${P0:-?}, versionCode ${V0:-?})"
-[ "$CLASS" = other ] && { warn "Unexpected vendor app (${P0:-?}, versionCode ${V0:-?}): skipping the Wi-Fi repeater."; REP_STATUS="skipped: unexpected vendor app"; }
+if [ "$CLASS" = other ] && [ "$OURS_UNSURE" = 1 ]; then
+  # Possibly ours, but this PC can't tell: change nothing, and keep any repeater that is there.
+  KEEP_SCRIPTS=1; REP_STATUS="skipped: can't confirm that the vendor app update is ours ($OURS_WHY)"; warn "Wi-Fi repeater $REP_STATUS."
+elif [ "$CLASS" = other ]; then
+  warn "Unexpected vendor app (${P0:-?}, versionCode ${V0:-?}${OURS_WHY:+: $OURS_WHY}): skipping the Wi-Fi repeater."; REP_STATUS="skipped: unexpected vendor app"
+fi
 [ "$REPEATER" = 0 ] && [ "$CLASS" != upgrade ] && REP_STATUS="skipped: --no-repeater"
 
 # On an upgrade: hold the repeater (no transaction in flight; heal.sh's restart below won't resume it
@@ -171,7 +177,6 @@ preflight() {
   return 0
 }
 if [ "$CLASS" != other ]; then
-  TMPD=$(mktemp -d); trap 'rm -f "$TMPD"/*.apk "$TMPD"/*.err "$TMPD"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
   if preflight; then
     # Recovery checkpoint on the PC: the stock APK (and, on an upgrade, the installed patched one).
     mkdir -p webui-backup/mifiservice-apk-stock webui-backup/mifiservice-apk-nui
@@ -201,7 +206,7 @@ if [ "$CLASS" != other ]; then
           dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
           P1=$(pkg_path); V1=$(pkg_vc)
           # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
-          if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && stock_ok_wait 60; then
+          if case "$P1" in /data/app/*) [ "$V1" = "$NUI_VC" ];; *) false;; esac && stock_ok_wait 60; then
             REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
             { ckpt_save "$TMPD/MifiService-nui.apk" && ckpt_mark_good "$CKPT_NUI"; } || warn "Couldn't keep a checkpoint of the new patched app ($CKPT_WHY)."
           else
@@ -214,6 +219,7 @@ if [ "$CLASS" != other ]; then
     warn "Wi-Fi repeater ${REP_STATUS}."
     [ "$CLASS" = upgrade ] && REP_PKG="kept the installed patched app (versionCode $V0)"
   fi
+  ours_refresh   # record (or drop) the hash of whatever vendor app update is installed now
 fi
 # Resume on every upgrade outcome: remove the hold, run all of reconcile (it ends in the resume path,
 # driven by the saved mode), and report the session separately from the package.
@@ -236,7 +242,7 @@ if [ "$CLASS" = upgrade ] && [ -n "$HOLD" ]; then
 fi
 # A device left without the patched app (fresh install, skipped or rolled back) gets no repeater scripts:
 # 3605 then reports repeater_installed=false, the UI hides the page, and no guard loop runs for nothing.
-if [ "$CLASS" != upgrade ] && [ "$REP_STATUS" != installed ]; then
+if [ "$CLASS" != upgrade ] && [ "$REP_STATUS" != installed ] && [ "$KEEP_SCRIPTS" = 0 ]; then
   dev 'N=/data/local/nui; for f in guard ensure reconcile; do P=$(cat $N/run/$f.pid 2>/dev/null); [ -n "$P" ] && busybox grep -q repeater /proc/$P/cmdline 2>/dev/null && kill $P; done
     busybox pkill -f "repeater[.]sh guard"; rm -f $N/bin/repeater.sh $N/bin/repeater-dhcp.sh $N/bin/repeater-supervise.sh; true' >/dev/null 2>&1 || true
 fi

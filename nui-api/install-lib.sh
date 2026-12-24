@@ -1,11 +1,48 @@
-# Wi-Fi repeater pieces of install.sh (spec 001 §2), sourced by install.sh (bash). Kept in their own file
-# so nui-api/tests/install_test.sh can run them against the stubbed device of tests/lib.sh, with `dev`
-# and `adb` replaced by test functions. Nothing here runs on load.
+# Wi-Fi repeater pieces of install.sh (spec 001 §2), sourced by install.sh and uninstall.sh (bash). Kept in
+# their own file so nui-api/tests/install_test.sh can run them against the stubbed device of tests/lib.sh,
+# with `dev` and `adb` replaced by test functions. On load it only reads our versionCode from build.sh.
 #
 # Uses install.sh's: dev, adb, say, warn, and the globals R (repeater.sh on the device), CLASS, HOLD,
 # CKPT_NUI, V0, REP_STATUS, REP_PKG, PATCH (nui-api/mifiservice-patch) and TMPD.
 STOCK_POLL=${STOCK_POLL:-5}
 CKPT_DIR=${CKPT_DIR:-webui-backup/mifiservice-apk-nui}
+PATCH=${PATCH:-nui-api/mifiservice-patch}
+NUI_VC=${NUI_VC:-$(sh "$PATCH/build.sh" --print-version-code 2>/dev/null)}   # our patched app's versionCode
+# The SHA-256 of our patched app as installed, recorded on the device after every install run
+# ("<sha256>  <path>" then "<versionCode>"): how the device (3605's repeater_installed) and later runs
+# recognize it without opening it.
+OURS_RECORD=/data/local/nui/run/mifiservice.sha256
+
+# ---- is the installed vendor-app update ours? (S9)
+# pkg_is_ours <device path> <versionCode>: a /data/app update at exactly our versionCode AND either its
+# SHA-256 matches the install record, or a pulled copy carries our patch (axml-versioncode.py --ours: the
+# com.mififorge.REPEATER broadcast in its code). (A /data/app update of a /system app must carry the
+# system copy's signer, the AOSP platform key, so the signer needs no check here.) OURS_WHY says why not;
+# OURS_UNSURE=1 when it couldn't look (no python3, or the pull failed), as opposed to "not ours".
+OURS_WHY=""; OURS_UNSURE=0
+pkg_is_ours() {
+  OURS_WHY=""; OURS_UNSURE=0
+  case "$1" in /data/app/*) ;; *) OURS_WHY="not a /data/app update (${1:-none})"; return 1 ;; esac
+  [ -n "$NUI_VC" ] && [ "$2" = "$NUI_VC" ] || { OURS_WHY="versionCode ${2:-?}, ours is ${NUI_VC:-?}"; return 1; }
+  local rec cur f
+  rec=$(dev "cat $OURS_RECORD 2>/dev/null" | head -1 | cut -c1-64)
+  cur=$(dev "busybox sha256sum $1 2>/dev/null" | head -1 | cut -c1-64)
+  [ -n "$cur" ] && [ "$rec" = "$cur" ] && return 0
+  command -v python3 >/dev/null || { OURS_WHY="no install record matches it, and python3 (to look inside it) is missing"; OURS_UNSURE=1; return 1; }
+  f="${TMPD:?}/ours-check.apk"; rm -f "$f"
+  adb pull "$1" "$f" >/dev/null 2>&1 || { OURS_WHY="adb pull $1 failed"; OURS_UNSURE=1; return 1; }
+  if OURS_WHY=$(python3 "$PATCH/axml-versioncode.py" --ours "$f" "$NUI_VC"); then rm -f "$f"; return 0; fi
+  OURS_WHY=${OURS_WHY#axml-versioncode: }; rm -f "$f"; return 1
+}
+# ours_refresh: record the installed update's hash if it is ours, else drop the record (after any package change)
+ours_refresh() {
+  local p v; p=$(pkg_path); v=$(pkg_vc)
+  if pkg_is_ours "$p" "$v"; then
+    dev "busybox sha256sum $p > $OURS_RECORD.tmp && echo $v >> $OURS_RECORD.tmp && busybox chmod 644 $OURS_RECORD.tmp && busybox mv -f $OURS_RECORD.tmp $OURS_RECORD" >/dev/null 2>&1 || true
+  elif [ "$OURS_UNSURE" = 0 ]; then
+    dev "rm -f $OURS_RECORD" >/dev/null 2>&1 || true
+  fi
+}
 
 # ---- recovery checkpoint of the installed patched app (S2)
 # Every verified copy is kept under its own SHA-256 (MifiService-nui-<sha256>.apk, listed in SHA256SUMS),

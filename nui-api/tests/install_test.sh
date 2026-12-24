@@ -20,6 +20,10 @@ dev() {
     "pm path com.mifiservice.hello") echo "package:$(cut -d' ' -f1 "$W/pkg")" ;;
     "dumpsys package com.mifiservice.hello") echo "    versionCode=$(cut -d' ' -f2 "$W/pkg") targetSdk=19" ;;
     "pm uninstall com.mifiservice.hello") [ -f "$W/pm_uninstall_fails" ] && return 1; pkg_set /system/priv-app/MifiService.apk 1 ;;
+    "cat $OURS_RECORD 2>/dev/null") cat "$W/record" 2>/dev/null ;;
+    "busybox sha256sum "*" 2>/dev/null") sha256sum "$W/device.apk" ;;
+    "busybox sha256sum "*" > $OURS_RECORD.tmp"*) { sha256sum "$W/device.apk"; echo "$*" | sed -n 's/.* echo \([0-9]*\) >>.*/\1/p'; } > "$W/record" ;;
+    "rm -f $OURS_RECORD") rm -f "$W/record" ;;
   esac
   return 0
 }
@@ -140,9 +144,47 @@ t_checkpoint_refuses_a_bad_pull() {
   [ ! -d "$CKPT_DIR" ] || eq "$(ls "$CKPT_DIR" | wc -l)" 0 "nothing saved"
 }
 
+# a real APK for axml-versioncode.py --ours (the synthetic one from test_patch_mifiservice.py)
+mkapk() { python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import test_patch_mifiservice as t; t.make_apk(sys.argv[2], int(sys.argv[3]), **({} if sys.argv[4] == "ours" else {"dex": b"vendor"}))' \
+  "$T_ROOT/nui-api/tests" "$W/device.apk" "$1" "$2"; }
+
+t_only_our_update_is_ours() {
+  # S9: install.sh (upgrade) and uninstall.sh treated any /data/app update at versionCode >= 1000 as ours
+  TMPD="$W/tmpd"; mkdir -p "$TMPD"; PATCH="$T_ROOT/nui-api/mifiservice-patch"
+  eq "$NUI_VC" 1001 "our versionCode, from build.sh"
+  mkapk 1001 ours
+  ok pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1001     # no record yet: the patch marker decides
+  mkapk 1001 vendor
+  no pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1001     # a vendor update at our versionCode
+  eq "$OURS_WHY" "no com.mififorge.REPEATER in its code (not our patch)" "why"
+  eq "$OURS_UNSURE" 0 "a definite no"
+  mkapk 1500 ours
+  no pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1500     # >= 1000 used to be enough
+  eq "$OURS_WHY" "versionCode 1500, ours is 1001" "why"
+  no pkg_is_ours /system/priv-app/MifiService.apk 1001
+}
+
+t_install_record_follows_the_package() {
+  TMPD="$W/tmpd"; mkdir -p "$TMPD"; PATCH="$T_ROOT/nui-api/mifiservice-patch"
+  mkapk 1001 ours; pkg_set /data/app/com.mifiservice.hello-1.apk 1001
+  ours_refresh
+  has "$W/record" "^$(sha256sum "$W/device.apk" | cut -c1-64) "
+  eq "$(sed -n 2p "$W/record")" 1001 "recorded versionCode"
+  # the recorded hash alone identifies it (no pull, no python3 needed)
+  : > "$W/install.log"
+  ok pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1001
+  hasnt "$W/install.log" "adb pull"
+  # replaced by a vendor update at our versionCode: not ours, and the record is dropped
+  mkapk 1001 vendor
+  no pkg_is_ours /data/app/com.mifiservice.hello-1.apk 1001
+  ours_refresh
+  ok [ ! -f "$W/record" ]
+}
+
 for t in t_fresh_rollback_with_broken_ui t_upgrade_rollback_with_broken_ui t_rollback_after_plain_stop_left_ui_only_recovery \
          t_rollback_refused_reports_truthfully t_rollback_failure_is_reported \
-         t_checkpoints_are_named_by_hash_and_kept t_checkpoint_refuses_a_bad_pull; do
+         t_checkpoints_are_named_by_hash_and_kept t_checkpoint_refuses_a_bad_pull \
+         t_only_our_update_is_ours t_install_record_follows_the_package; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

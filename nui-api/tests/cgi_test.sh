@@ -22,7 +22,10 @@ X
 printf '#!/bin/sh\necho package:/data/app/com.mifiservice.hello-1.apk\n' > "$W/pm"
 printf '#!/bin/sh\necho "    versionCode=1001 targetSdk=19"\n' > "$W/dumpsys"
 chmod 755 "$W/pm" "$W/dumpsys"
-export W NUI_TEST_ROOT="$W/nui" NUI_TEST_BB="$REAL_BB" NUI_TEST_SH="$REAL_BB sh" NUI_TEST_PM="$W/pm" NUI_TEST_DUMPSYS="$W/dumpsys"
+# the installed update, and install.sh's record of it (sha256 + path, then versionCode)
+mkdir -p "$W/apk/data/app"; echo "our patched app" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+{ sha256sum "$W/apk/data/app/com.mifiservice.hello-1.apk"; echo 1001; } > "$W/nui/run/mifiservice.sha256"
+export W NUI_TEST_ROOT="$W/nui" NUI_TEST_BB="$REAL_BB" NUI_TEST_SH="$REAL_BB sh" NUI_TEST_PM="$W/pm" NUI_TEST_DUMPSYS="$W/dumpsys" NUI_TEST_APKROOT="$W/apk"
 
 call() { # call <json body> -> the reply (headers + body)
   CONTENT_LENGTH=$(printf '%s' "$1" | wc -c) REMOTE_ADDR=10.0.0.5 "$REAL_BB" sh "$CGI" <<EOF
@@ -52,6 +55,21 @@ check "3605 without our update: repeater_installed false" "$r" '"repeater_instal
 r=$(call '{"funcNo":3604,"token":"tok123","mode":"wifi"}')
 check "3604 refused when the repeater isn't installed" "$r" '"unavailable":true'
 printf '#!/bin/sh\necho package:/data/app/com.mifiservice.hello-1.apk\n' > "$W/pm"
+# S9: an update at a high versionCode is not ours unless it is the very APK install.sh recorded
+echo "a vendor update" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 another update (hash differs): repeater_installed false" "$r" '"repeater_installed":false'
+echo "our patched app" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+printf '#!/bin/sh\necho "    versionCode=1002 targetSdk=19"\n' > "$W/dumpsys"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 versionCode other than recorded: repeater_installed false" "$r" '"repeater_installed":false'
+printf '#!/bin/sh\necho "    versionCode=1001 targetSdk=19"\n' > "$W/dumpsys"
+mv "$W/nui/run/mifiservice.sha256" "$W/rec.saved"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 without an install record: repeater_installed false" "$r" '"repeater_installed":false'
+mv "$W/rec.saved" "$W/nui/run/mifiservice.sha256"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 the recorded update: repeater_installed true" "$r" '"repeater_installed":true'
 
 echo switching > "$W/answer"
 r=$(call '{"funcNo":3602,"token":"tok123","ssid":"Home \"Net\"","password":"pa ss\\word9","hidden":0,"mode":"wifi"}')

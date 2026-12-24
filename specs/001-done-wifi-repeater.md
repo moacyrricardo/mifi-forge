@@ -202,7 +202,13 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
 **Classify the device first, before changing anything on it:**
 
 - **Fresh:** the installed `com.mifiservice.hello` is the `/system` copy at `versionCode` 1.
-- **Upgrade:** the installed package is our update: AOSP-test-key signer and our `versionCode` (above 1).
+- **Upgrade:** the installed package is our update: a `/data/app` update (so the AOSP-test-key signer,
+  which Android requires for an update of a `/system` app) at **exactly** our `versionCode`
+  (`build.sh`'s `NUI_VERSION_CODE`, 1001), and **either** its SHA-256 matches the one recorded on the
+  device by the last install run (`run/mifiservice.sha256`), **or** a pulled copy carries our patch
+  (the `com.mififorge.REPEATER` broadcast in its code). A high `versionCode` alone is not enough. If
+  this PC can't tell (no record matches and `python3` is missing), nothing is changed and an
+  installed repeater is kept.
 - Anything else (another update, a different signer): the repeater is skipped with a warning, as in a
   failed preflight.
 
@@ -275,8 +281,10 @@ The flag-and-broadcast interface between `repeater.sh` and the patched app (`rep
 older patched app, because an upgrade from a PC without the tools keeps the older patched app. Any change to
 that contract needs a new broadcast name and a check in the preflight.
 
-`repeater_installed` (§4) is derived **from the device** every time (our signer and version on the
-installed package, plus `bin/repeater.sh` present), never from what the last install run did.
+`repeater_installed` (§4) is derived **from the device** every time (the installed `/data/app`
+update's SHA-256 and `versionCode` match what `install.sh` recorded in `run/mifiservice.sha256` after
+verifying it as ours, plus `bin/repeater.sh` present), never from what the last install run did. Each
+install run refreshes that record (or drops it) after any package change.
 
 The base install runs exactly as today. Then a **repeater preflight** runs. Every check must pass, or
 the repeater is skipped with a message naming what is missing, and the install still succeeds:
@@ -997,8 +1005,9 @@ is bound to `<lan>.1`, normally 192.168.100.1.
 - `3604 mode {4g | wifi | wifi_backup}` runs a mode transaction ("Mode and profile"). `mode` changes only
   at commit, and a failed change keeps the previous mode and its block state.
 - `3605 status` returns:
-  - `repeater_installed`, derived from the device on every call: our signer and version on the
-    installed vendor package, and `bin/repeater.sh` present. It is never taken from what the last
+  - `repeater_installed`, derived from the device on every call: the installed vendor package is
+    the update `install.sh` recorded as ours (SHA-256 and `versionCode`, §2), and `bin/repeater.sh`
+    is present. It is never taken from what the last
     install run did. The UI hides the page when it is false.
   - the committed mode, any `mode.pending` (a switch in progress), and the active source
   - the upstream SSID / signal / IP / gateway / channel
@@ -1094,8 +1103,9 @@ Before the existing steps, while the device is still reachable:
 2. Stop the rule guard **first** (so it can't re-add anything), then remove `nui_rep_in`, its `mangle`
    twin `nui_rep_in_m`, `nui_nocell`, `nui_rep_fwd`, the NAT rule and
    table-100 rules, in case `stop` couldn't run.
-3. `pm uninstall com.mifiservice.hello`, **only** if the installed update is ours (AOSP-test-key signer
-   and our version number). Any other update is left alone, with a warning.
+3. `pm uninstall com.mifiservice.hello`, **only** if the installed update is ours, by the same test
+   as the installer's classification (§2: exactly our `versionCode`, and the recorded SHA-256 or our
+   patch inside it). Any other update is left alone, with a warning saying why.
 4. Delete `/data/misc/wifi/nui-hostapd.conf` and `/data/misc/wifi/nui-hostapd/`.
 5. Then the existing steps (SMS, boot hook, `/data/local/nui`), then the reboot.
 6. **After the reboot, verify stock:** `pm path com.mifiservice.hello` is the `/system` copy, `wlan0`

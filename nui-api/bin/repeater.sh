@@ -389,10 +389,10 @@ join_conf_for() { # join_conf_for <ssidhex> <out>: a single-network conf from th
   { conf_header; network_block "$SAVED" "$1"; } > "$2.tmp"; bb chmod 600 "$2.tmp"; bb mv -f "$2.tmp" "$2"
   bb grep -q '^network=' "$2"
 }
-merge_candidate() {
-  s=$(profile_ssid "$CAND"); [ -n "$s" ] || return 0
+merge_candidate() { # merge_candidate <profile>: replace the saved entry for its SSID with it
+  c=$1; s=$(profile_ssid "$c"); [ -n "$s" ] || return 0
   { conf_header; [ -f "$SAVED" ] && without_network "$SAVED" "$s" | bb sed '/^ctrl_interface=/d;/^p2p_disabled=/d;/^update_config=/d'
-    bb sed -n '/^network={/,/^}/p' "$CAND"; } > "$SAVED.tmp"
+    bb sed -n '/^network={/,/^}/p' "$c"; } > "$SAVED.tmp"
   bb chmod 600 "$SAVED.tmp"; bb mv -f "$SAVED.tmp" "$SAVED"
 }
 
@@ -667,18 +667,27 @@ recover() {
 }
 
 # ---------------------------------------------------------------- commit (step 13): one durable decision
+# The commit record carries its own copy of the candidate (run/repeater/commit.conf, written before the
+# commit point), and the roll-forward merges that copy, never whatever candidate.conf holds by then (S4).
+# (A commit file written before that change names candidate.conf itself; it still rolls forward.)
 commit_roll() {
   [ -f "$ST/commit" ] || return 0
-  cm=$(bb sed -n 's/^mode=//p' "$ST/commit"); cn=$(bb sed -n 's/^network=//p' "$ST/commit")
-  [ -f "$CAND" ] && merge_candidate; crash_point roll1
+  cm=$(bb sed -n 's/^mode=//p' "$ST/commit"); cn=$(bb sed -n 's/^network=//p' "$ST/commit"); cc=$(bb sed -n 's/^candidate=//p' "$ST/commit")
+  [ -n "$cc" ] && [ -f "$cc" ] && merge_candidate "$cc"; crash_point roll1
   wr "$ST/mode" "$cm"; [ -n "$cn" ] && wr "$ST/network" "$cn"; crash_point roll2
   block_for_mode "$cm"; crash_point roll3
-  del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND"; crash_point roll4
+  del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND" "$ST/commit.conf"; crash_point roll4
   : > "$ST/journal"; del "$ST/commit" "$ST/backoff" "$ST/recovery.failed"
 }
 commit() {
   crash_point commit_before
-  wr "$ST/commit" "mode=$REQ_MODE" "network=$TXN_NET" "candidate=$([ -f "$CAND" ] && echo "$CAND")"
+  cc=""
+  if [ -f "$CAND" ]; then
+    { bb cp "$CAND" "$ST/commit.conf.tmp" && bb chmod 600 "$ST/commit.conf.tmp" && bb mv -f "$ST/commit.conf.tmp" "$ST/commit.conf"; } ||
+      { log "commit: couldn't snapshot the candidate"; recover commit_failed 13; return 1; }
+    cc="$ST/commit.conf"
+  fi
+  wr "$ST/commit" "mode=$REQ_MODE" "network=$TXN_NET" "candidate=$cc"
   crash_point commit_after
   commit_roll
   result ok
@@ -834,6 +843,12 @@ with_lock() {
 request_body() { # runs under the lock: steps 2-4 of acceptance, then the background continuation
   kind=$1; shift
   if held_against ""; then echo busy_upgrade; return 0; fi
+  # An interrupted transition (a commit still rolling forward, or a non-empty journal) is reconcile's to
+  # finish first (the supervisor starts it): a new request now could rewrite the candidate or the mode
+  # under it (S4). Nothing is touched; the UI retries "busy".
+  if [ -f "$ST/commit" ] || [ -s "$ST/journal" ]; then
+    log "request $kind: refused (busy) until reconcile finishes an interrupted transition"; echo busy; return 0
+  fi
   case "$kind" in
     join)
       hid=$1; rm_=$2; ssid=$3

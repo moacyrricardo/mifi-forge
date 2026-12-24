@@ -341,6 +341,8 @@ page.
   - `mode.pending`: the mode a running transaction is trying to commit ("Mode and profile")
   - `network`: the committed network (SSID) the resume path joins
   - `commit`: present only between step 13's commit point and the end of its roll-forward
+  - `commit.conf`: the candidate profile as committed (a copy taken just before the commit point),
+    which the roll-forward merges; deleted with the candidate
   - `recovery`: present only while a recovery is `pending`; lists unfinished recovery actions and
     the attempt count
   - `lease.pending`: an overlapping renewed lease waiting for the renewal transaction
@@ -419,20 +421,23 @@ actually running. They change only at defined points.
   `wifi/candidate.conf`, and `start` joins with that file.
 - **Only at commit** (step 13) is the candidate merged into `wpa_supplicant.conf`, replacing any
   entry with the same SSID.
-- **One durable commit decision (S9).** Step 13 first writes `run/repeater/commit` atomically
-  (temporary file, then rename). It records the new mode, the selected network (SSID) and the
-  candidate's path. **That rename is the commit point:**
+- **One durable commit decision (S9).** Step 13 first copies the candidate to
+  `run/repeater/commit.conf` (temporary file, then rename), then writes `run/repeater/commit`
+  atomically. It records the new mode, the selected network (SSID) and that copy's path, so the
+  roll-forward never depends on what `candidate.conf` holds later. **That rename is the commit point:**
   - Before it, nothing durable has changed: a crash rolls back (candidate dropped, `mode`,
     `network` and the saved networks unchanged).
   - After it, the commit always **rolls forward**, idempotently:
-    1. merge the candidate into the saved networks (new file, then rename), skipped if the
-       candidate is already gone;
+    1. merge the committed copy of the candidate into the saved networks (new file, then rename),
+       skipped if it is already gone;
     2. write `mode`, and `network` (the network the resume path joins);
     3. set the block for the new mode;
     4. delete `mode.pending`, `prev`, and finally the candidate;
     5. clear the journal and delete `commit`.
 
-    `reconcile` finishes a roll-forward that a crash interrupted, before anything else.
+    `reconcile` finishes a roll-forward that a crash interrupted, before anything else. Until it
+    has (while `commit` exists or the journal isn't empty), `3602`, `3603` and `3604` answer
+    "busy" and change nothing, so a new join can't rewrite the candidate or the mode under it.
   - So after any crash, `mode`, `network` and the saved profile are either all old or all new, and
     the resume path joins the matching network.
 - On failure the candidate is deleted, and the saved entry, possibly for the same SSID with the old

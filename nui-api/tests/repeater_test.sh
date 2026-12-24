@@ -703,6 +703,37 @@ t_supervisor_leaves_a_live_transaction_alone() {
   wait
 }
 
+t_join_while_a_commit_waits_is_refused() {
+  # S4: after the commit point, a join for the same SSID with another password used to rewrite
+  # candidate.conf, and reconcile then merged that one instead of the profile that was committed
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=commit_after; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -f "$NUI/run/repeater/commit" ]
+  has "$NUI/run/repeater/commit" "^candidate=$NUI/run/repeater/commit.conf$"
+  want=$(grep 'psk=' "$NUI/run/repeater/commit.conf")
+  eq "$(stat -c %a "$NUI/run/repeater/commit.conf")" 600 "snapshot mode"
+  eq "$(join HomeNet other-horse1 wifi_backup)" busy "a join while the commit waits for reconcile"
+  eq "$(grep 'psk=' "$NUI/wifi/candidate.conf")" "$want" "the refused join left the candidate alone"
+  eq "$(rep request mode 4g)" busy "3604 while the commit waits"
+  eq "$(rep request forget HomeNet)" busy "3603 while the commit waits"
+  sed -i 's/psk=.*/psk=0000000000000000000000000000000000000000000000000000000000000000/' "$NUI/wifi/candidate.conf"
+  rep reconcile >/dev/null                         # rolls forward from its own snapshot
+  eq "$(grep 'psk=' "$NUI/wifi/wpa_supplicant.conf")" "$want" "the committed profile is the one saved"
+  ok [ ! -f "$NUI/run/repeater/commit.conf" ]
+  ok [ ! -f "$NUI/run/repeater/commit" ]
+  eq "$(rep request mode wifi_backup)" done "requests are accepted again"
+}
+
+t_request_refused_while_journal_is_not_empty() {
+  echo "step 4" > "$NUI/run/repeater/journal"      # a transaction died mid-way: reconcile's job first
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi_backup)" busy "3602 with a non-empty journal"
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok [ ! -f "$NUI/run/repeater/mode.pending" ]
+}
+
 for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
@@ -718,7 +749,8 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_cr
          t_stuck_stock_ap_is_restarted_through_netd t_step4_stops_an_orphaned_stock_ap_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
          t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours \
          t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui \
-         t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone; do
+         t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
+         t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

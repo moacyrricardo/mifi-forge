@@ -27,6 +27,7 @@ say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 dev()  { adb shell "$@" | tr -d '\r'; }
+. nui-api/install-lib.sh   # the repeater's install steps that tests/install_test.sh covers
 command -v adb >/dev/null || die "adb not found (Debian/Ubuntu: sudo apt install adb)"
 command -v curl >/dev/null || die "curl not found"
 
@@ -52,22 +53,26 @@ fi
 
 # --- 2b. Wi-Fi repeater: classify the device BEFORE changing anything on it (spec 001 §2) ---
 #   fresh:   the installed com.mifiservice.hello is the /system copy at versionCode 1
-#   upgrade: it is our update (a /data/app update at our versionCode >= 1000; an update of a /system app
-#            must carry the system copy's signer, the AOSP platform test key, so that also proves the signer)
+#   upgrade: it is our update: a /data/app update at exactly our versionCode (build.sh's NUI_VERSION_CODE)
+#            that matches the hash recorded on the device at the last install, or carries our patch
+#            (pkg_is_ours, nui-api/install-lib.sh); never just "some update with a high versionCode" (S9)
 #   other:   anything else -> the repeater is skipped with a warning
-NUI_VC_MIN=1000
-pkg_path() { dev pm path com.mifiservice.hello | sed -n 's/^package://p' | head -1; }
-pkg_vc() { dev dumpsys package com.mifiservice.hello | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1; }
 R=/data/local/nui/bin/repeater.sh
-REP_STATUS=""; REP_PKG=""; REP_SESSION=""; HOLD=""
+REP_STATUS=""; REP_PKG=""; REP_SESSION=""; HOLD=""; KEEP_SCRIPTS=0
+TMPD=$(mktemp -d); trap 'rm -f "${TMPD:?}"/*.apk "${TMPD:?}"/*.err "${TMPD:?}"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
 CLASS=other; P0=$(pkg_path); V0=$(pkg_vc)
 case "$P0" in
   /system/*) [ "$V0" = 1 ] && CLASS=fresh ;;
-  /data/app/*) [ "${V0:-0}" -ge "$NUI_VC_MIN" ] 2>/dev/null && CLASS=upgrade ;;
+  /data/app/*) pkg_is_ours "$P0" "$V0" && CLASS=upgrade ;;
 esac
 [ "$CLASS" = upgrade ] && ! dev "[ -f $R ] && echo y" | grep -q y && CLASS=other   # our app update without our scripts
 say "Wi-Fi repeater: device is '$CLASS' (vendor app at ${P0:-?}, versionCode ${V0:-?})"
-[ "$CLASS" = other ] && { warn "Unexpected vendor app (${P0:-?}, versionCode ${V0:-?}): skipping the Wi-Fi repeater."; REP_STATUS="skipped: unexpected vendor app"; }
+if [ "$CLASS" = other ] && [ "$OURS_UNSURE" = 1 ]; then
+  # Possibly ours, but this PC can't tell: change nothing, and keep any repeater that is there.
+  KEEP_SCRIPTS=1; REP_STATUS="skipped: can't confirm that the vendor app update is ours ($OURS_WHY)"; warn "Wi-Fi repeater $REP_STATUS."
+elif [ "$CLASS" = other ]; then
+  warn "Unexpected vendor app (${P0:-?}, versionCode ${V0:-?}${OURS_WHY:+: $OURS_WHY}): skipping the Wi-Fi repeater."; REP_STATUS="skipped: unexpected vendor app"
+fi
 [ "$REPEATER" = 0 ] && [ "$CLASS" != upgrade ] && REP_STATUS="skipped: --no-repeater"
 
 # On an upgrade: hold the repeater (no transaction in flight; heal.sh's restart below won't resume it
@@ -158,19 +163,6 @@ dev 'P=$(cat /data/local/nui/run/import-loop.pid 2>/dev/null); busybox grep -q s
 # succeeds. An upgrade whose preflight skips keeps its installed (older) patched app: the flag/broadcast
 # contract between repeater.sh and the app is stable across patch versions.
 PATCH=nui-api/mifiservice-patch
-# Before installing a NEW vendor app: the radio is exclusively the vendor's AND "stock verified" (UI answering).
-handoff_ok() { [ "$(dev "sh $R handoff-check" | tail -1)" = ok ]; }
-# stock_ok_wait <secs>: poll "stock verified" (netd's hostapd, wlan0 tethered, Jetty and the sidecar answering)
-STOCK_WHY=""
-stock_ok_wait() {
-  local t=0
-  while :; do
-    STOCK_WHY=$(dev "sh $R stock-check" | tail -1)
-    [ "$STOCK_WHY" = ok ] && return 0
-    [ "$t" -ge "$1" ] && return 1
-    sleep 5; t=$((t+5))
-  done
-}
 preflight() {
   [ -z "$REP_STATUS" ] || return 1
   [ "$REPEATER" = 1 ] || { REP_STATUS="skipped: --no-repeater"; return 1; }
@@ -184,68 +176,51 @@ preflight() {
     || { REP_STATUS="skipped: patch didn't apply ($(tail -1 "$TMPD/build.log"))"; return 1; }
   return 0
 }
-rollback() { # after the checkpoint: back to the last working vendor app, then verify the stock hotspot
-  warn "Repeater install failed ($1). Rolling back the vendor app..."
-  dev "sh $R stop${HOLD:+ --token $HOLD}" >/dev/null 2>&1 || true
-  # Rollback precondition (spec 001 S10): the radio is exclusively the vendor's (no flag, empty journal, no
-  # commit/recovery file, none of OUR radio processes: hostapd, wpa_supplicant, udhcpc on wlan1, the watchdog
-  # loop). The UI answering is NOT required: the new vendor app may be exactly what broke Jetty. The rule
-  # guard and the sidecar keep running.
-  local why; why=$(dev "sh $R handoff-check --rollback" | tail -1)
-  if [ "$why" != ok ]; then
-    REP_PKG="left as is: the radio isn't exclusively the vendor's ($why; rollback not attempted; checkpoint in webui-backup/)"
-    warn "The radio isn't exclusively the vendor's ($why): not touching the vendor app."; return 0
-  fi
-  if [ "$CLASS" = upgrade ] && [ -f "$CKPT_NUI" ]; then
-    adb install -r "$CKPT_NUI" >/dev/null 2>&1 && REP_PKG="rolled back to the previous patched version" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
-  else
-    dev "pm uninstall com.mifiservice.hello" >/dev/null 2>&1 && REP_PKG="rolled back to the stock vendor app" || REP_PKG="ROLLBACK FAILED (see webui-backup/)"
-  fi
-  dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
-  dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
-  # After restoring: "stock verified" (tether AND UI), or report the failure.
-  if stock_ok_wait 60; then
-    say "Stock hotspot verified after the rollback (tethered, UI answering)."
-  else
-    REP_PKG="$REP_PKG; stock hotspot NOT verified after the rollback ($STOCK_WHY): reboot the hotspot, see webui-backup/"
-    warn "The stock hotspot isn't verified after the rollback ($STOCK_WHY). Reboot the hotspot; the checkpoint is in webui-backup/."
-  fi
-}
 if [ "$CLASS" != other ]; then
-  TMPD=$(mktemp -d); trap 'rm -f "$TMPD"/*.apk "$TMPD"/*.err "$TMPD"/*.log; rmdir "$TMPD" 2>/dev/null' EXIT
   if preflight; then
     # Recovery checkpoint on the PC: the stock APK (and, on an upgrade, the installed patched one).
     mkdir -p webui-backup/mifiservice-apk-stock webui-backup/mifiservice-apk-nui
     cp "$TMPD/stock.apk" webui-backup/mifiservice-apk-stock/MifiService.apk
     (cd webui-backup/mifiservice-apk-stock && sha256sum MifiService.apk > SHA256SUMS)
     CKPT_NUI=""
-    if [ "$CLASS" = upgrade ]; then
-      CKPT_NUI=webui-backup/mifiservice-apk-nui/MifiService-nui-v$V0.apk
-      adb pull "$P0" "$CKPT_NUI" >/dev/null 2>&1 || CKPT_NUI=""
-    fi
-    say "Recovery checkpoint saved in webui-backup/ (stock APK${CKPT_NUI:+ and the installed patched APK})."
-    for b in iw wpa_supplicant wpa_cli wpa_passphrase; do eval "adb push \"\$BIN_$b\" /data/local/nui/bin/$b" >/dev/null; done
-    dev "chmod 755 /data/local/nui/bin/iw /data/local/nui/bin/wpa_supplicant /data/local/nui/bin/wpa_cli /data/local/nui/bin/wpa_passphrase"
-    if ! handoff_ok; then
-      REP_STATUS="skipped: device not in stock handoff"; warn "The device isn't in a verified stock handoff: leaving the vendor app untouched."
-    elif ! adb install -r "$TMPD/MifiService-nui.apk" >/dev/null 2>&1; then
-      rollback "pm install failed"; REP_STATUS="rolled back"
+    # On an upgrade the installed patched app is the way back: pulled, verified (ours, AOSP platform signer)
+    # and kept under its SHA-256. Without a verified copy the upgrade is aborted and the package left as is,
+    # since a rollback would otherwise land on stock (S2).
+    if [ "$CLASS" = upgrade ] && ! checkpoint_installed "$P0"; then
+      REP_STATUS="skipped: no verified checkpoint of the installed patched app ($CKPT_WHY)"
+      REP_PKG="kept the installed patched app (versionCode $V0)"
+      warn "Couldn't checkpoint the installed patched app ($CKPT_WHY): leaving the vendor app untouched."
     else
-      dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
-      # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
-      dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
-      P1=$(pkg_path); V1=$(pkg_vc)
-      # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
-      if case "$P1" in /data/app/*) [ "${V1:-0}" -ge "$NUI_VC_MIN" ];; *) false;; esac && stock_ok_wait 60; then
-        REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+      say "Recovery checkpoint saved in webui-backup/ (stock APK${CKPT_NUI:+ and the installed patched APK as ${CKPT_NUI##*/}})."
+      for b in iw wpa_supplicant wpa_cli wpa_passphrase; do eval "adb push \"\$BIN_$b\" /data/local/nui/bin/$b" >/dev/null; done
+      dev "chmod 755 /data/local/nui/bin/iw /data/local/nui/bin/wpa_supplicant /data/local/nui/bin/wpa_cli /data/local/nui/bin/wpa_passphrase"
+      if ! handoff_ok; then
+        REP_STATUS="skipped: device not in stock handoff"; warn "The device isn't in a verified stock handoff: leaving the vendor app untouched."
       else
-        rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"; REP_STATUS="rolled back"
+        [ -z "$CKPT_NUI" ] || ckpt_mark_good "$CKPT_NUI" || true   # stock is verified with it installed
+        if ! adb install -r "$TMPD/MifiService-nui.apk" >/dev/null 2>&1; then
+          rollback "pm install failed"
+        else
+          dev "am startservice -n com.mifiservice.hello/com.mifiservice.service.MifiService" >/dev/null 2>&1 || true
+          # Any restart of the vendor service re-extracts the stock UI: run heal.sh again right after.
+          dev "busybox setsid /system/bin/sh /data/local/nui/heal.sh </dev/null >/dev/null 2>&1 & sleep 5"
+          P1=$(pkg_path); V1=$(pkg_vc)
+          # The new vendor app must bring back "stock verified" (tether AND Jetty AND the sidecar), else roll back.
+          if case "$P1" in /data/app/*) [ "$V1" = "$NUI_VC" ];; *) false;; esac && stock_ok_wait 60; then
+            REP_PKG="patched vendor app installed (versionCode $V1)"; REP_STATUS="installed"
+            OURS_LOCAL="$TMPD/MifiService-nui.apk"   # ours_refresh recognises it by hash, no second pull
+            { ckpt_save "$TMPD/MifiService-nui.apk" && ckpt_mark_good "$CKPT_NUI"; } || warn "Couldn't keep a checkpoint of the new patched app ($CKPT_WHY)."
+          else
+            rollback "the patched app didn't come up (${P1:-?}, versionCode ${V1:-?}${STOCK_WHY:+, $STOCK_WHY})"
+          fi
+        fi
       fi
     fi
   else
     warn "Wi-Fi repeater ${REP_STATUS}."
     [ "$CLASS" = upgrade ] && REP_PKG="kept the installed patched app (versionCode $V0)"
   fi
+  ours_refresh   # record (or drop) the hash of whatever vendor app update is installed now
 fi
 # Resume on every upgrade outcome: remove the hold, run all of reconcile (it ends in the resume path,
 # driven by the saved mode), and report the session separately from the package.
@@ -268,7 +243,7 @@ if [ "$CLASS" = upgrade ] && [ -n "$HOLD" ]; then
 fi
 # A device left without the patched app (fresh install, skipped or rolled back) gets no repeater scripts:
 # 3605 then reports repeater_installed=false, the UI hides the page, and no guard loop runs for nothing.
-if [ "$CLASS" != upgrade ] && [ "$REP_STATUS" != installed ]; then
+if [ "$CLASS" != upgrade ] && [ "$REP_STATUS" != installed ] && [ "$KEEP_SCRIPTS" = 0 ]; then
   dev 'N=/data/local/nui; for f in guard ensure reconcile; do P=$(cat $N/run/$f.pid 2>/dev/null); [ -n "$P" ] && busybox grep -q repeater /proc/$P/cmdline 2>/dev/null && kill $P; done
     busybox pkill -f "repeater[.]sh guard"; rm -f $N/bin/repeater.sh $N/bin/repeater-dhcp.sh $N/bin/repeater-supervise.sh; true' >/dev/null 2>&1 || true
 fi

@@ -161,24 +161,27 @@ echo "ip $*" >> "$W/calls.log"
 case "$1 $2" in
   "addr show") [ -f "$W/addr/$4" ] && echo "    inet $(cat "$W/addr/$4") scope global $4"; exit 0 ;;
   "addr flush") rm -f "$W/addr/$4"; exit 0 ;;
-  "addr add") echo "$3" > "$W/addr/$5"; exit 0 ;;
+  "addr add") [ -f "$W/addr_add_fail" ] && [ "$5" = br0 ] && exit 2; echo "$3" > "$W/addr/$5"; exit 0 ;;
   "link show") [ -d "$W/net/$3" ] || exit 1   # as on the MF800: wlan0 is enslaved to br0 while tethered
                m=""; [ "$3" = wlan0 ] && [ -f "$W/tethered" ] && m=" master br0"
-               echo "33: $3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq$m state UP"; exit 0 ;;
-  "link set") [ -d "$W/net/$3" ] || exit 1; if [ "$4" = down ]; then touch "$W/net/$3/down"; else rm -f "$W/net/$3/down"; fi; exit 0 ;;
+               if [ -f "$W/net/$3/down" ]; then echo "33: $3: <BROADCAST,MULTICAST> mtu 1500 qdisc mq$m state DOWN"
+               else echo "33: $3: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq$m state UP"; fi; exit 0 ;;
+  "link set") [ -d "$W/net/$3" ] || exit 1; [ -f "$W/iplink_fail" ] && exit 2   # a link change that doesn't take
+              if [ "$4" = down ]; then touch "$W/net/$3/down"; else rm -f "$W/net/$3/down"; fi; exit 0 ;;
 esac
 case "$1" in
   route)
     op=$2; shift 2; spec=$(echo "$*" | sed 's/ table 100$//')
     case "$op" in
       show) [ "$1" = table ] && cat "$W/routes100" || cat "$W/routes_main" ;;
-      add|replace) k=$(echo "$spec" | awk '{print $1, $2}'); grep -vF "$k" "$W/routes100" > "$W/r.n"; echo "$spec" >> "$W/r.n"; mv "$W/r.n" "$W/routes100" ;;
+      add|replace) [ -f "$W/route_fail" ] && exit 2   # a route the kernel refuses
+                   k=$(echo "$spec" | awk '{print $1, $2}'); grep -vF "$k" "$W/routes100" > "$W/r.n"; echo "$spec" >> "$W/r.n"; mv "$W/r.n" "$W/routes100" ;;
       del) grep -qxF "$spec" "$W/routes100" || exit 1; grep -vxF "$spec" "$W/routes100" > "$W/r.n"; mv "$W/r.n" "$W/routes100" ;;
     esac ;;
   rule)
     case "$2" in
       show) cat "$W/iprules" ;;
-      add) shift 2; pref=""; sel=""; while [ $# -gt 0 ]; do if [ "$1" = pref ]; then pref=$2; shift; else sel="$sel $1"; fi; shift; done
+      add) [ -f "$W/iprule_fail" ] && exit 2; shift 2; pref=""; sel=""; while [ $# -gt 0 ]; do if [ "$1" = pref ]; then pref=$2; shift; else sel="$sel $1"; fi; shift; done
            printf '%s:\t%s\n' "$pref" "$sel" >> "$W/iprules" ;;
       del) grep -q "^$4:" "$W/iprules" || exit 1; awk -v p="$4:" '!g && $1==p {g=1; next} {print}' "$W/iprules" > "$W/i.n"; mv "$W/i.n" "$W/iprules" ;;
     esac ;;
@@ -238,7 +241,8 @@ case "$*" in
   "tether dns list") echo "112 0 10.11.12.13"; echo "200 0 Dns list completed" ;;
   "softap stopap") for p in $(cat "$W/procs/hostapd" 2>/dev/null); do [ -d "$W/proc/$p" ] && ! grep -q nui-hostapd "$W/proc/$p/cmdline" 2>/dev/null && mv "$W/proc/$p" "$W/dead/$p"; done
                    rm -f "$W/tethered"; echo "214 0 Ok" ;;
-  "softap startap") [ -f "$W/vendor_dead" ] && { echo "400 0 Softap failed"; exit 0; }   # the whole stock path is broken
+  "softap startap") [ -f "$W/ndc_hang" ] && sleep 30                                      # a netd that never answers
+                    [ -f "$W/vendor_dead" ] && { echo "400 0 Softap failed"; exit 0; }   # the whole stock path is broken
                     "$W/stubs/bb-pidof" hostapd >/dev/null || "$W/stubs/_spawn" hostapd "/system/bin/hostapd /data/misc/wifi/hostapd.conf" >/dev/null
                     echo "214 0 Ok" ;;
 esac
@@ -261,6 +265,7 @@ X
 echo "wpa_supplicant $*" >> "$W/calls.log"
 pf=""; conf=""; lf=""
 while [ $# -gt 0 ]; do case "$1" in -P) pf=$2; shift ;; -c) conf=$2; shift ;; -f) lf=$2; shift ;; esac; shift; done
+[ -f "$W/wpa_start_fails" ] && exit 1   # the uplink process can't start (crash, bad state)
 p=$("$W/stubs/_spawn" wpa_supplicant "wpa_supplicant -i wlan1"); echo "$p" > "$pf"
 s=$(sed -n 's/^[[:space:]]*ssid=//p' "$conf" | head -1); k=$(sed -n 's/^[[:space:]]*psk=//p' "$conf" | head -1)
 echo "$s" > "$W/wpa/ssid"; echo SCANNING > "$W/wpa/state"
@@ -277,7 +282,8 @@ alive=""; for p in $(cat "$W/procs/wpa_supplicant" 2>/dev/null); do [ -d "$W/pro
 case "$c" in
   status) [ -n "$alive" ] || exit 1; echo "wpa_state=$(cat "$W/wpa/state")"; echo "freq=$(cat "$W/wpa/freq" 2>/dev/null)"
           echo "ssid=$(cat "$W/wpa/ssid" | sed 's/../\\x&/g' | xargs -0 printf '%b')" ;;
-  terminate) [ -n "$alive" ] && mv "$W/proc/$alive" "$W/dead/$alive" ;;
+  terminate) [ -f "$W/wpa_slow_stop" ] && sleep "$(cat "$W/wpa_slow_stop")"   # a slow teardown (step 4')
+             [ -n "$alive" ] && mv "$W/proc/$alive" "$W/dead/$alive" ;;
   signal_poll) echo "RSSI=-62" ;;
 esac
 exit 0

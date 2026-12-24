@@ -26,7 +26,7 @@ import sys
 FLAG = "/data/local/nui/run/repeater.on"
 ACTION = "com.mififorge.REPEATER"
 MARK = "nuiRepeaterOn"
-DEFAULT_VERSION_CODE = 1001   # our updates: > 1 (stock); install.sh treats >= 1000 as "ours"
+DEFAULT_VERSION_CODE = 1001   # our updates: > 1 (stock); = build.sh's NUI_VERSION_CODE
 
 WAC = "smali/com/mifiservice/device/WifiApController.smali"
 RAR = "smali/com/mifiservice/service/MifiService$RefreshAlarmReceiver.smali"

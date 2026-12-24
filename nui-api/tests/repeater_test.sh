@@ -82,6 +82,18 @@ t_active_to_active_restores_prev() {
   eq "$(grep -c '^insmod' "$W/calls.log")" 1 "insmod count"
 }
 
+t_step4p_gets_its_own_deadline() {
+  # PR #4 review S8: step 4' looked up DL_4p (unset, so 5 s) instead of DL_4P (15 s). A teardown of
+  # the old uplink that takes 7 s must not time out when switching networks while repeating.
+  connect_home
+  add_ap OtherNet other-pass "192.168.2.50 255.255.255.0 192.168.2.1 192.168.2.1"
+  echo 7 > "$W/wpa_slow_stop"
+  eq "$(join OtherNet other-pass -)" switching "switch answer"; wait_idle
+  rm -f "$W/wpa_slow_stop"
+  has "$NUI/run/repeater/result" "code=ok"
+  eq "$(st network)" "$(hex OtherNet)" "switched"
+}
+
 t_crash_before_commit_rolls_back() {
   add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
   REPEATER_CRASH_AT=commit_before; export REPEATER_CRASH_AT
@@ -368,6 +380,24 @@ t_watchdog_backup_falls_back_after_three_ladders() {
   has "$NUI/run/watchdog.last" "event=fallback_4g"
 }
 
+t_watchdog_backup_falls_back_when_the_uplink_cannot_restart() {
+  # PR #4 review S7: ladder step 2 restarts wpa_supplicant; if it can't start (crash, bad state), the
+  # session used to count as "not running": the watchdog waited for the stock AP and never counted
+  # ladders, so Wi-Fi with 4G backup never fell back to 4G. (With the router merely switched off,
+  # wpa_supplicant stays alive scanning and the fallback already worked.)
+  connect_home
+  rm "$W/ping_ok"; touch "$W/wpa_start_fails"
+  PROBE_MISSES=1 DL_LADDER1=1 DL_LADDER2=3 DL_7=2; export PROBE_MISSES DL_LADDER1 DL_LADDER2 DL_7
+  rep ensure --once
+  eq "$(rep status | sed -n 's/^active=//p')" none "uplink down: neither 'wifi' nor stock"
+  rep ensure --once; rep ensure --once; rep ensure --once
+  unset PROBE_MISSES DL_LADDER1 DL_LADDER2 DL_7
+  wait_idle
+  has "$NUI/run/repeater/result" "code=fallback_4g"
+  ok stock_up
+  has "$NUI/run/watchdog.last" "event=fallback_4g"
+}
+
 t_watchdog_wifi_only_never_falls_back() {
   add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
   eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
@@ -559,17 +589,15 @@ t_step4_stops_an_orphaned_stock_ap_through_netd() {
 }
 
 t_guard_repair_timeout_fails_closed() {
-  # S5: the repair itself times out, pass after pass: retry, then fail closed (wlan1 down), report, lift
+  # S5: the repair itself times out: the FIRST incomplete pass fails closed (wlan1 down; #1-S5: within
+  # the same ≤ 5 s bound as a repair), it reports, keeps retrying, and the first complete pass lifts it
   connect_home
   grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"
   grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"
   touch "$W/ipt_hang"
   RULES_TIMEOUT=1; export RULES_TIMEOUT
-  no rep guard --once                              # incomplete pass 1: retried, not yet closed
+  no rep guard --once                              # incomplete pass 1: fail closed at once
   eq "$(cat "$NUI/run/guard.fails")" 1 "consecutive incomplete passes"
-  ok [ ! -f "$W/net/wlan1/down" ]
-  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state after one"
-  no rep guard --once                              # incomplete pass 2: fail closed
   ok [ -f "$W/net/wlan1/down" ]
   ok [ -f "$NUI/run/guard.failclosed" ]
   has "$NUI/run/guard.last" "event=failclosed"
@@ -643,20 +671,238 @@ t_rollback_check_refused_while_radio_is_ours() {
   unset ENSURE_WAIT
 }
 
-for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_crash_before_commit_rolls_back \
+t_ap_unstick_leaves_a_working_stock_ap_alone() {
+  # S1: the stock AP is up and tethered, only the UI is down: recovery must not kill netd's hostapd
+  connect_home
+  rm "$W/ui_ok"
+  rep stop >/dev/null
+  ok stock_up
+  hasnt "$W/calls.log" "^ndc softap startap"
+  sp=$(for p in $(running_procs hostapd); do grep -q nui-hostapd "$W/proc/$p/cmdline" || echo "$p"; done)
+  ok [ -n "$sp" ]                                  # netd's hostapd is still the one running ...
+  hasnt "$W/calls.log" "^kill $sp"                 # ... never killed
+  ok [ -f "$NUI/run/repeater/recovery" ]           # the missing UI is still reported (recovery=pending)
+}
+
+t_stop_rollback_without_ui() {
+  # S1: stop --rollback (install.sh, before restoring the vendor app) counts a tether without the UI as done
+  connect_home
+  rm "$W/ui_ok"
+  rep stop --rollback >/dev/null
+  ok stock_up
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater/result" "code=stopped recovery=tethered"
+  eq "$(rep handoff-check --rollback)" ok "rollback precondition"
+}
+
+supervise() { # one pass of heal.sh's supervision, with the guard and the watchdog loop already alive
+  "$S/_spawn" guard "sh -c repeater-guard-loop" > "$NUI/run/guard.pid"
+  "$S/_spawn" ensure "/system/bin/sh /data/local/nui/bin/repeater.sh ensure" > "$NUI/run/ensure.pid"
+  "$REAL_BB" sh "$T_ROOT/nui-api/bin/repeater-supervise.sh" "$@"
+}
+t_supervisor_reconciles_a_dead_transaction() {
+  # S3: a transaction killed after step 4 leaves a non-empty journal; ensure leaves that to reconcile,
+  # which the supervisor used to start only at boot or for recovery/commit: hotspot down until a reboot
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=after5; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -s "$NUI/run/repeater/journal" ]
+  ok [ -f "$NUI/run/repeater.on" ]
+  no stock_up
+  rep ensure --once; no stock_up                   # the watchdog leaves it alone
+  supervise                                        # a 60 s pass, not the boot one
+  n=0; while [ ! -f "$NUI/run/reconcile.pid" ] && [ $n -lt 50 ]; do sleep 0.1; n=$((n+1)); done
+  ok [ -f "$NUI/run/reconcile.pid" ]
+  sleep 0.5; wait_idle
+  ok stock_up
+  ok [ ! -s "$NUI/run/repeater/journal" ]
+  has "$NUI/run/repeater/result" "code=interrupted"
+}
+
+t_supervisor_leaves_a_live_transaction_alone() {
+  echo "step 4" > "$NUI/run/repeater/journal"
+  ( flock 9; sleep 3 ) 9>"$NUI/run/repeater.lock" &   # a live holder: a transaction in flight
+  sleep 0.3
+  supervise
+  sleep 0.5
+  ok [ ! -f "$NUI/run/reconcile.pid" ]
+  ok [ -s "$NUI/run/repeater/journal" ]
+  wait
+}
+
+t_join_while_a_commit_waits_is_refused() {
+  # S4: after the commit point, a join for the same SSID with another password used to rewrite
+  # candidate.conf, and reconcile then merged that one instead of the profile that was committed
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  REPEATER_CRASH_AT=commit_after; export REPEATER_CRASH_AT
+  eq "$(join HomeNet correct-horse wifi_backup)" switching "join answer"; wait_idle
+  unset REPEATER_CRASH_AT
+  ok [ -f "$NUI/run/repeater/commit" ]
+  has "$NUI/run/repeater/commit" "^candidate=$NUI/run/repeater/commit.conf$"
+  want=$(grep 'psk=' "$NUI/run/repeater/commit.conf")
+  eq "$(stat -c %a "$NUI/run/repeater/commit.conf")" 600 "snapshot mode"
+  eq "$(join HomeNet other-horse1 wifi_backup)" busy "a join while the commit waits for reconcile"
+  eq "$(grep 'psk=' "$NUI/wifi/candidate.conf")" "$want" "the refused join left the candidate alone"
+  eq "$(rep request mode 4g)" busy "3604 while the commit waits"
+  eq "$(rep request forget HomeNet)" busy "3603 while the commit waits"
+  sed -i 's/psk=.*/psk=0000000000000000000000000000000000000000000000000000000000000000/' "$NUI/wifi/candidate.conf"
+  rep reconcile >/dev/null                         # rolls forward from its own snapshot
+  eq "$(grep 'psk=' "$NUI/wifi/wpa_supplicant.conf")" "$want" "the committed profile is the one saved"
+  ok [ ! -f "$NUI/run/repeater/commit.conf" ]
+  ok [ ! -f "$NUI/run/repeater/commit" ]
+  eq "$(rep request mode wifi_backup)" done "requests are accepted again"
+}
+
+t_request_refused_while_journal_is_not_empty() {
+  echo "step 4" > "$NUI/run/repeater/journal"      # a transaction died mid-way: reconcile's job first
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi_backup)" busy "3602 with a non-empty journal"
+  ok [ ! -f "$NUI/wifi/candidate.conf" ]
+  ok [ ! -f "$NUI/run/repeater/mode.pending" ]
+}
+
+drop_boundary_hooks() {
+  grep -v 'nui_rep_in$' "$W/ipt/filter/INPUT" > "$W/x"; mv "$W/x" "$W/ipt/filter/INPUT"
+  grep -v 'nui_rep_in_m$' "$W/ipt/mangle/PREROUTING" > "$W/x"; mv "$W/x" "$W/ipt/mangle/PREROUTING"
+}
+t_guard_failclose_needs_wlan1_really_down() {
+  # S5: failing closed used to report wlan1_down=1 whether or not "ip link set wlan1 down" took
+  connect_home
+  drop_boundary_hooks; touch "$W/ipt_hang" "$W/iplink_fail"
+  RULES_TIMEOUT=1 GUARD_FAILS=1; export RULES_TIMEOUT GUARD_FAILS
+  no rep guard --once
+  ok [ ! -f "$W/net/wlan1/down" ]
+  has "$NUI/run/guard.failclosed" "wlan1_down=0 .*complete=0"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state while wlan1 won't go down"
+  has "$NUI/run/guard.last" "event=failclose_incomplete"
+  has "$NUI/run/repeater.log" "wlan1 is still up (retrying)"
+  rm "$W/iplink_fail"
+  no rep guard --once                              # the next pass retries, and this time it takes
+  ok [ -f "$W/net/wlan1/down" ]
+  has "$NUI/run/guard.failclosed" "wlan1_down=1 .*complete=1"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" failclosed "3605 guard_state once wlan1 is down"
+  rm "$W/ipt_hang"; unset RULES_TIMEOUT GUARD_FAILS
+  rep guard --once
+  ok [ ! -f "$NUI/run/guard.failclosed" ]
+  ok [ ! -f "$W/net/wlan1/down" ]
+}
+
+t_guard_failclose_needs_rule_89() {
+  add_ap HomeNet correct-horse "192.168.1.50 255.255.255.0 192.168.1.1 192.168.1.1"
+  eq "$(join HomeNet correct-horse wifi)" switching "join answer"; wait_idle
+  rep stop >/dev/null
+  grep -v 'nui_nocell$' "$W/ipt/filter/FORWARD" > "$W/x"; mv "$W/x" "$W/ipt/filter/FORWARD"
+  touch "$W/ipt_hang" "$W/iprule_fail"
+  RULES_TIMEOUT=1 GUARD_FAILS=1; export RULES_TIMEOUT GUARD_FAILS
+  no rep guard --once
+  hasnt "$W/iprules" "^89:"
+  has "$NUI/run/guard.failclosed" "br0_unreachable=0 complete=0"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" degraded "3605 guard_state without rule 89"
+  rm "$W/iprule_fail"
+  no rep guard --once
+  has "$W/iprules" "^89:"
+  eq "$(rep status | sed -n 's/^guard_state=//p')" failclosed "3605 guard_state with rule 89"
+  unset RULES_TIMEOUT GUARD_FAILS
+}
+
+t_guard_route_and_rule_repairs_must_verify() {
+  # S5: a re-added route was never checked, and an ip rule was logged "repaired" before its check
+  connect_home
+  grep -v '^default via' "$W/routes100" > "$W/x"; mv "$W/x" "$W/routes100"
+  touch "$W/route_fail"
+  no rep guard --once                              # the route didn't come back: pass incomplete
+  eq "$(cat "$NUI/run/guard.fails")" 1 "incomplete passes"
+  hasnt "$NUI/run/repeater.log" "re-added table-100 route"
+  has "$NUI/run/repeater.log" "re-adding table-100 route default via did not verify"
+  rm "$W/route_fail"
+  rep guard --once
+  has "$W/routes100" "default via 192.168.1.1 dev wlan1"
+  ok [ ! -f "$NUI/run/guard.fails" ]
+  sed -i '/^90:/d' "$W/iprules"; touch "$W/iprule_fail"
+  no rep guard --once
+  hasnt "$NUI/run/guard.last" "chain=iprule90"     # never reported as repaired
+  has "$NUI/run/repeater.log" "re-adding ip rule 90 did not verify"
+  rm "$W/iprule_fail"
+  rep guard --once
+  has "$W/iprules" "^90:"
+  has "$NUI/run/repeater.log" "guard: re-added ip rule 90"
+}
+
+t_renewal_with_new_dns_only_rebuilds_dns() {
+  # S6: a renewal that changes only the DNS servers used to keep dnsmasq, dns.cur and the "to" rules on
+  # the old ones
+  connect_home
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ ! -f "$NUI/run/repeater/lease.pending" ]    # an unchanged renewal is nothing to do
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns="192.168.1.53 9.9.9.9" "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ -f "$NUI/run/repeater/lease.pending" ]
+  : > "$W/calls.log"
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lease_renewed"
+  has "$W/calls.log" "^ndc tether dns set 192.168.1.53 9.9.9.9$"
+  has "$W/iprules" "^92:.*to 192.168.1.53 lookup 100"
+  has "$W/iprules" "^93:.*to 9.9.9.9 lookup 100"
+  hasnt "$W/iprules" "to 192.168.1.1 lookup"
+  eq "$(st dns.cur)" "192.168.1.53 9.9.9.9" "dns.cur"
+  hasnt "$W/calls.log" "addr flush dev wlan1"      # same address: wlan1 isn't re-addressed
+  ok session_up
+}
+
+t_verified_recovery_keeps_unfinished_cleanup() {
+  # S8: r3 dropped its todo list once stock verified, so a failed LAN move back (R2b) was never retried
+  add_ap Clash clash-horse1 "192.168.100.77 255.255.255.0 192.168.100.254 192.168.100.254"
+  eq "$(join Clash clash-horse1 wifi_backup)" switching "join answer"; wait_idle
+  eq "$(st lan)" 192.168.101 "LAN moved"
+  touch "$W/addr_add_fail"                         # br0 won't take 192.168.100.1 back
+  rep stop >/dev/null
+  ok stock_up
+  has "$NUI/run/repeater/recovery" "^recovery=cleanup$"
+  has "$NUI/run/repeater/recovery" "^todo=.*r2b"
+  eq "$(rep status | sed -n 's/^recovery=//p')" verified "3605 recovery"
+  eq "$(rep status | sed -n 's/^cleanup=//p')" r2b "3605 cleanup"
+  eq "$(rep status | sed -n 's/^resume_blocked=//p')" cleanup_pending "3605 resume_blocked"
+  rep reconcile >/dev/null                         # still failing: kept, no resume
+  ok [ -f "$NUI/run/repeater/recovery" ]
+  no session_up
+  rm "$W/addr_add_fail"
+  rep reconcile >/dev/null                         # the next pass finishes the move back
+  ok [ ! -f "$NUI/run/repeater/recovery" ]
+  has "$NUI/run/repeater.log" "LAN moved 192.168.101 -> 192.168.100"
+  hasnt "$NUI/run/repeater/result" "code=interrupted"   # its journal lines aren't an interrupted transition
+}
+
+t_r3_is_bounded_by_its_budget() {
+  # S8: ap_unstick's ndc call and every poll used to run unbounded inside R3 and reconcile's verification
+  connect_home
+  touch "$W/ap_stuck" "$W/ndc_hang"
+  t0=$(date +%s); rep stop >/dev/null; t1=$(date +%s)
+  ok [ $((t1 - t0)) -lt 15 ]                       # B_R3=3 here; the hung ndc would take 30 s
+  ok [ -f "$NUI/run/repeater/recovery" ]           # not verified in time: pending, for reconcile
+  t0=$(date +%s); rep reconcile >/dev/null; t1=$(date +%s)
+  ok [ $((t1 - t0)) -lt 20 ]
+  rm "$W/ndc_hang"
+}
+
+for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
          t_guard_repairs_and_respects_want t_renewal_no_free_subnet_stops t_renewal_with_free_subnet_moves_lan \
          t_hold_refuses_manual_actions t_stale_hold_is_ignored t_resume_from_saved_mode_without_flag t_no_resume_in_4g_mode \
          t_reconcile_removes_orphan_flag t_reset_button_returns_to_stock t_recovery_pending_then_verified \
          t_recovery_fails_after_three_passes t_hotspot_security_refused t_busy_while_switching \
-         t_watchdog_backup_falls_back_after_three_ladders t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
+         t_watchdog_backup_falls_back_after_three_ladders t_watchdog_backup_falls_back_when_the_uplink_cannot_restart t_watchdog_wifi_only_never_falls_back t_forget_in_use_returns_to_4g \
          t_mkprofile_never_stores_plain_password t_scan_parses_and_marks_security t_handoff_check t_reset_during_transaction_runs_reset_guard \
          t_ladder_refreshes_routes_and_dns t_log_rotates t_bad_input_rejected \
          t_failed_recovery_does_not_resume t_failed_recovery_user_action_allows_resume \
          t_pending_after_interrupted_transition_does_not_resume t_r2c_unloads_driver_before_flag_even_if_rmmod_hangs \
          t_stuck_stock_ap_is_restarted_through_netd t_step4_stops_an_orphaned_stock_ap_through_netd t_guard_repair_timeout_fails_closed t_guard_failclosed_blocks_hotspot_forwarding_in_wifi_only \
-         t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours; do
+         t_rollback_check_without_ui t_rollback_check_refused_while_radio_is_ours \
+         t_ap_unstick_leaves_a_working_stock_ap_alone t_stop_rollback_without_ui \
+         t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
+         t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
+         t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify \
+         t_renewal_with_new_dns_only_rebuilds_dns t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

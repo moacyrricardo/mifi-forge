@@ -22,7 +22,10 @@ X
 printf '#!/bin/sh\necho package:/data/app/com.mifiservice.hello-1.apk\n' > "$W/pm"
 printf '#!/bin/sh\necho "    versionCode=1001 targetSdk=19"\n' > "$W/dumpsys"
 chmod 755 "$W/pm" "$W/dumpsys"
-export W NUI_TEST_ROOT="$W/nui" NUI_TEST_BB="$REAL_BB" NUI_TEST_SH="$REAL_BB sh" NUI_TEST_PM="$W/pm" NUI_TEST_DUMPSYS="$W/dumpsys"
+# the installed update, and install.sh's record of it (sha256 + path, then versionCode)
+mkdir -p "$W/apk/data/app"; echo "our patched app" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+{ sha256sum "$W/apk/data/app/com.mifiservice.hello-1.apk"; echo 1001; } > "$W/nui/run/mifiservice.sha256"
+export W NUI_TEST_ROOT="$W/nui" NUI_TEST_BB="$REAL_BB" NUI_TEST_SH="$REAL_BB sh" NUI_TEST_PM="$W/pm" NUI_TEST_DUMPSYS="$W/dumpsys" NUI_TEST_APKROOT="$W/apk"
 
 call() { # call <json body> -> the reply (headers + body)
   CONTENT_LENGTH=$(printf '%s' "$1" | wc -c) REMOTE_ADDR=10.0.0.5 "$REAL_BB" sh "$CGI" <<EOF
@@ -38,13 +41,13 @@ check_not() { if printf '%s' "$2" | grep -q -- "$3"; then F=$((F+1)); echo "  FA
 r=$(call '{"funcNo":3605,"token":"tok123"}')
 check "origin defaults to 192.168.100.1" "$r" "Access-Control-Allow-Origin: http://192.168.100.1"
 echo 192.168.104 > "$W/nui/run/repeater/lan"
-printf 'mode=wifi_backup\nnetwork=486f6d654e6574\nactive=wifi\nup_signal=-62\nlan_address=192.168.104.1\nresult=code=ok at=1\nrecovery=failed\nresume_blocked=recovery_failed\nhold=0\nguard_state=failclosed\nclients=1\n' > "$W/status"
+printf 'mode=wifi_backup\nnetwork=486f6d654e6574\nactive=wifi\nup_signal=-62\nlan_address=192.168.104.1\nresult=code=ok at=1\nrecovery=failed\nresume_blocked=recovery_failed\ncleanup=r2b\nhold=0\nguard_state=failclosed\nclients=1\n' > "$W/status"
 r=$(call '{"funcNo":3605,"token":"tok123"}')
 check "origin follows run/repeater/lan" "$r" "Access-Control-Allow-Origin: http://192.168.104.1"
 check "3605 decodes the hex SSID" "$r" '"network":"HomeNet"'
 check "3605 reports lan_address and result" "$r" '"lan_address":"192.168.104.1","result":"code=ok at=1"'
 check "3605 repeater_installed from the device" "$r" '"repeater_installed":true'
-check "3605 reports recovery and resume_blocked (S3)" "$r" '"recovery":"failed","resume_blocked":"recovery_failed"'
+check "3605 reports recovery and resume_blocked (S3)" "$r" '"recovery":"failed","cleanup":"r2b","resume_blocked":"recovery_failed"'
 check "3605 reports guard_state (S5)" "$r" '"guard_state":"failclosed"'
 printf '#!/bin/sh\necho package:/system/priv-app/MifiService.apk\n' > "$W/pm"
 r=$(call '{"funcNo":3605,"token":"tok123"}')
@@ -52,6 +55,21 @@ check "3605 without our update: repeater_installed false" "$r" '"repeater_instal
 r=$(call '{"funcNo":3604,"token":"tok123","mode":"wifi"}')
 check "3604 refused when the repeater isn't installed" "$r" '"unavailable":true'
 printf '#!/bin/sh\necho package:/data/app/com.mifiservice.hello-1.apk\n' > "$W/pm"
+# S9: an update at a high versionCode is not ours unless it is the very APK install.sh recorded
+echo "a vendor update" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 another update (hash differs): repeater_installed false" "$r" '"repeater_installed":false'
+echo "our patched app" > "$W/apk/data/app/com.mifiservice.hello-1.apk"
+printf '#!/bin/sh\necho "    versionCode=1002 targetSdk=19"\n' > "$W/dumpsys"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 versionCode other than recorded: repeater_installed false" "$r" '"repeater_installed":false'
+printf '#!/bin/sh\necho "    versionCode=1001 targetSdk=19"\n' > "$W/dumpsys"
+mv "$W/nui/run/mifiservice.sha256" "$W/rec.saved"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 without an install record: repeater_installed false" "$r" '"repeater_installed":false'
+mv "$W/rec.saved" "$W/nui/run/mifiservice.sha256"
+r=$(call '{"funcNo":3605,"token":"tok123"}')
+check "3605 the recorded update: repeater_installed true" "$r" '"repeater_installed":true'
 
 echo switching > "$W/answer"
 r=$(call '{"funcNo":3602,"token":"tok123","ssid":"Home \"Net\"","password":"pa ss\\word9","hidden":0,"mode":"wifi"}')

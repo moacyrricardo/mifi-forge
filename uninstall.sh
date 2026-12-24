@@ -14,10 +14,13 @@
 # re-extracts it on every boot. After the reboot it checks that the device is stock again.
 # SMS already imported into the inbox stay there. There is no repeater-only removal (spec 001 D3·A).
 set -euo pipefail
+cd "$(dirname "$0")"
 YES=0; [ "${1:-}" = -y ] && YES=1
 say()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 die()  { printf '\033[1;31mxx\033[0m %s\n' "$*" >&2; exit 1; }
 dev()  { adb shell "$@" | tr -d '\r'; }
+. nui-api/install-lib.sh   # pkg_is_ours: which vendor-app update is ours
+TMPD=$(mktemp -d); trap 'rm -f "${TMPD:?}"/*.apk; rmdir "$TMPD" 2>/dev/null' EXIT
 command -v adb >/dev/null || die "adb not found"
 adb get-state >/dev/null 2>&1 || die "No adb device. Connect the hotspot over USB."
 dev id | grep -q "^uid=0(" || die "adb is not root on this device."
@@ -42,13 +45,13 @@ dev 'I=/system/bin/iptables
   unhook filter FORWARD nui_rep_fwd; unhook nat POSTROUTING nui_rep_nat
   for p in 90 91 92 93 94 95 96 97 98 99; do while ip rule del pref $p 2>/dev/null; do :; done; done
   ip route flush table 100 2>/dev/null; true'
-# Our vendor-app update only: a /data/app update at our versionCode (>= 1000). Anything else is left alone.
-PKG=$(dev pm path com.mifiservice.hello | sed -n 's/^package://p' | head -1)
-VC=$(dev dumpsys package com.mifiservice.hello | sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | head -1)
+# Our vendor-app update only (spec 001 §7): a /data/app update at exactly our versionCode that matches the
+# hash recorded at install or carries our patch (pkg_is_ours). Anything else is left alone, with a warning.
+PKG=$(pkg_path); VC=$(pkg_vc)
 case "$PKG" in
   /data/app/*)
-    if [ "${VC:-0}" -ge 1000 ] 2>/dev/null; then say "Removing our vendor-app update (versionCode $VC)..."; dev "pm uninstall com.mifiservice.hello" || true
-    else printf '\033[1;33m!!\033[0m %s\n' "The vendor app has an update that isn't ours (versionCode ${VC:-?}): leaving it alone." >&2; fi ;;
+    if pkg_is_ours "$PKG" "$VC"; then say "Removing our vendor-app update (versionCode $VC)..."; dev "pm uninstall com.mifiservice.hello" || true
+    else printf '\033[1;33m!!\033[0m %s\n' "The vendor app has an update we can't confirm is ours (versionCode ${VC:-?}: $OURS_WHY): leaving it alone." >&2; fi ;;
 esac
 dev "rm -f /data/misc/wifi/nui-hostapd.conf; rm -rf /data/misc/wifi/nui-hostapd; true"
 

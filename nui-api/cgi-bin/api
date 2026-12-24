@@ -11,7 +11,8 @@ DB=/data/data/com.android.providers.telephony/databases/mmssms.db
 NUIROOT=/data/local/nui; SHB=/system/bin/sh; PM=/system/bin/pm; DUMPSYS=/system/bin/dumpsys
 # Host tests only (nui-api/tests/cgi_test.sh) re-root the repeater paths. busybox httpd passes request
 # headers only as HTTP_* variables, so a client can't set this; on the device it is never set.
-if [ -n "$NUI_TEST_ROOT" ]; then BB=$NUI_TEST_BB; NUIROOT=$NUI_TEST_ROOT; SHB=$NUI_TEST_SH; PM=$NUI_TEST_PM; DUMPSYS=$NUI_TEST_DUMPSYS; fi
+APKROOT=""
+if [ -n "$NUI_TEST_ROOT" ]; then BB=$NUI_TEST_BB; NUIROOT=$NUI_TEST_ROOT; SHB=$NUI_TEST_SH; PM=$NUI_TEST_PM; DUMPSYS=$NUI_TEST_DUMPSYS; APKROOT=$NUI_TEST_APKROOT; fi
 RUN=$NUIROOT/run
 TOKENS="$RUN/tokens"
 TTL=43200
@@ -264,14 +265,19 @@ case "$FN" in
   3601|3602|3603|3604|3605)
     REP="$SHB $NUIROOT/bin/repeater.sh"
     # repeater_installed is derived from the device on every call (never from the last install run):
-    # our versionCode on an installed /data/app update of the vendor app, plus repeater.sh present.
-    # (An update of a /system app must carry the system copy's signer, the AOSP platform key, so an
-    #  update at our versionCode is ours.)
+    # repeater.sh present, and the installed /data/app update of the vendor app is exactly the one
+    # install.sh verified as ours and recorded in run/mifiservice.sha256 (its SHA-256, then its
+    # versionCode): any other update, whatever its versionCode, is not ours (S9). (An update of a /system
+    # app must carry the system copy's signer, the AOSP platform key, so the signer needs no check.)
     installed() {
       [ -f "$NUIROOT/bin/repeater.sh" ] || return 1
-      "$PM" path com.mifiservice.hello 2>/dev/null | "$BB" grep -q '^package:/data/app/' || return 1
+      M="$NUIROOT/run/mifiservice.sha256"; [ -s "$M" ] || return 1
+      AP=$("$PM" path com.mifiservice.hello 2>/dev/null | "$BB" sed -n 's/^package://p' | "$BB" head -1)
+      case "$AP" in /data/app/*) ;; *) return 1 ;; esac
       V=$("$DUMPSYS" package com.mifiservice.hello 2>/dev/null | "$BB" sed -n 's/.*versionCode=\([0-9]*\).*/\1/p' | "$BB" head -1)
-      [ "${V:-0}" -ge 1000 ] 2>/dev/null
+      [ -n "$V" ] && [ "$V" = "$("$BB" sed -n 2p "$M")" ] || return 1
+      H=$("$BB" sha256sum "$APKROOT$AP" 2>/dev/null | "$BB" cut -c1-64)
+      [ -n "$H" ] && [ "$H" = "$("$BB" head -1 "$M" | "$BB" cut -c1-64)" ]
     }
     # JSON string decode (the escapes the UI's JSON.stringify produces for printable text); \u escapes are refused.
     jdec() { "$BB" printf '%s' "$1" | "$BB" grep -q '\\u' && return 1; "$BB" printf '%s' "$1" | "$BB" sed 's/\\"/"/g; s/\\\//\//g; s/\\\\/\\/g'; }
@@ -332,7 +338,7 @@ case "$FN" in
         js() { "$BB" printf '"%s"' "$(sv "$1" | "$BB" tr -cd 'A-Za-z0-9 _.,:=/-')"; }   # values are machine-made; strip anything else
         num() { V=$(sv "$1"); case "$V" in ''|*[!0-9-]*) "$BB" printf null ;; *) "$BB" printf '%s' "$V" ;; esac; }
         NET=$(sv network); UPS=$(sv up_ssid)
-        emit "{\"repeater_installed\":true,\"mode\":$(js mode),\"mode_pending\":$(js mode_pending),\"active\":$(js active),\"network\":$([ -n "$NET" ] && hex2json "$NET" || echo null),\"up_ssid\":$([ -n "$UPS" ] && hex2json "$UPS" || echo null),\"up_signal\":$(num up_signal),\"up_ip\":$(js up_ip),\"up_gateway\":$(js up_gateway),\"up_channel\":$(num up_channel),\"hotspot_channel\":$(num hotspot_channel),\"lan_address\":$(js lan_address),\"result\":$(js result),\"recovery\":$(js recovery),\"resume_blocked\":$(js resume_blocked),\"hold\":$([ "$(sv hold)" = 1 ] && echo true || echo false),\"guard_state\":$(js guard_state),\"guard_last\":$(js guard_last),\"watchdog_last\":$(js watchdog_last),\"clients\":$(num clients),\"backoff_next\":$(num backoff_next)}" ;;
+        emit "{\"repeater_installed\":true,\"mode\":$(js mode),\"mode_pending\":$(js mode_pending),\"active\":$(js active),\"network\":$([ -n "$NET" ] && hex2json "$NET" || echo null),\"up_ssid\":$([ -n "$UPS" ] && hex2json "$UPS" || echo null),\"up_signal\":$(num up_signal),\"up_ip\":$(js up_ip),\"up_gateway\":$(js up_gateway),\"up_channel\":$(num up_channel),\"hotspot_channel\":$(num hotspot_channel),\"lan_address\":$(js lan_address),\"result\":$(js result),\"recovery\":$(js recovery),\"cleanup\":$(js cleanup),\"resume_blocked\":$(js resume_blocked),\"hold\":$([ "$(sv hold)" = 1 ] && echo true || echo false),\"guard_state\":$(js guard_state),\"guard_last\":$(js guard_last),\"watchdog_last\":$(js watchdog_last),\"clients\":$(num clients),\"backoff_next\":$(num backoff_next)}" ;;
     esac
     ;;
   *)

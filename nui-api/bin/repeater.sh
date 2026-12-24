@@ -2,7 +2,9 @@
 # Wi-Fi repeater (Wi-Fi uplink) for the MF800, spec 001 §3. Runs as root.
 #
 #   repeater.sh start [--token T]          join the committed network (transaction, see below)
-#   repeater.sh stop [--token T]           back to the stock hotspot (mode and nui_nocell are kept)
+#   repeater.sh stop [--token T] [--rollback]  back to the stock hotspot (mode and nui_nocell are kept);
+#                                          --rollback (install.sh, before restoring the vendor app): a tether
+#                                          without the UI counts as done, and no recovery file is written for it
 #   repeater.sh ensure [--once]            watchdog: 5 s probe loop, recovery ladder, renewal, back-off
 #   repeater.sh status                     key=value lines for the sidecar (funcNo 3605)
 #   repeater.sh reconcile                  repair any interrupted state (boot, crash, reset button)
@@ -83,9 +85,10 @@ DL_7=${DL_7:-30}; DL_8=${DL_8:-20}; DL_9=${DL_9:-30}; DL_10=${DL_10:-20}; DL_11=
 B_FWD_STOCK=${B_FWD_STOCK:-185}; B_FWD_OWN=${B_FWD_OWN:-155}
 B_R1=${B_R1:-155}; B_R1_TEAR=${B_R1_TEAR:-30}
 B_R2A=${B_R2A:-15}; B_R2B=${B_R2B:-30}; B_R2C=${B_R2C:-15}; B_R3=${B_R3:-30}
+V_ONCE=${V_ONCE:-8}                # one bounded "stock verified" check (two wget -T 3, plus ndc and ip)
 RULES_TIMEOUT=${RULES_TIMEOUT:-1}
 GUARD_PERIOD=${GUARD_PERIOD:-2}
-GUARD_FAILS=${GUARD_FAILS:-2}      # consecutive incomplete guard passes before failing closed
+GUARD_FAILS=${GUARD_FAILS:-1}      # incomplete guard passes in a row before failing closed: the first one (≤ 5 s bound)
 HOLD_WAIT=${HOLD_WAIT:-410}
 HOLD_MAX=${HOLD_MAX:-1800}
 HANDOFF_WAIT=${HANDOFF_WAIT:-60}
@@ -165,6 +168,10 @@ ui_ok() { http_ok "http://$(lan).1/" && http_ok "http://$(lan).1:8088/cgi-bin/ap
 stock_verified() { netd_hostapd && tethered && ui_ok; }
 stock_handoff() { netd_hostapd && stock_driver && tethered && [ ! -f "$FLAG" ] && [ ! -s "$ST/journal" ]; }
 session_running() { [ -f "$FLAG" ] && our_wpa && our_hostapd && our_radio; }
+# Our hotspot and radio are up but the uplink process is gone, e.g. a ladder restart failed because the
+# upstream router is off: the uplink is down, not "not running" (that branch waited for the stock AP and
+# never counted ladders, so Wi-Fi with 4G backup never fell back to 4G).
+session_partial() { [ -f "$FLAG" ] && our_hostapd && our_radio && ! our_wpa && [ ! -s "$ST/journal" ]; }
 own_state() { session_running && [ ! -s "$ST/journal" ]; }
 ours_present() { our_wpa || our_hostapd || has_if wlan1 || pid_of_file "$ST/udhcpc.pid" >/dev/null || bb grep -q '^session ' "$WANT" 2>/dev/null; }
 
@@ -296,12 +303,20 @@ rules_cs_body() {
           printf '%s %s\n' "$c" "$(bb date +%s)" >> "$RUN/.seen.$$"
         fi
       done
+      # ip rules and table-100 routes: a repair is logged (and the pass counts as complete) only once
+      # it verifies (S5)
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" || { "$IP" rule add $sel pref "$pref" 2>/dev/null; log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
-                               iprule_ok "$pref" || : > "$RUN/.gbad.$$"; }
+        iprule_ok "$pref" && continue
+        "$IP" rule add $sel pref "$pref" 2>/dev/null
+        if iprule_ok "$pref"; then
+          log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
+        else log "guard: re-adding ip rule $pref did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
-        route_ok $spec || { "$IP" route replace $spec table 100 2>/dev/null; log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"; }
+        route_ok $spec && continue
+        "$IP" route replace $spec table 100 2>/dev/null
+        if route_ok $spec; then log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"
+        else log "guard: re-adding table-100 route $(echo $spec | bb awk '{print $1, $2}') did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; }
       [ -f "$RUN/.gbad.$$" ] && { del "$RUN/.gbad.$$"; return 1; } ;;   # a repair that didn't verify: pass incomplete
@@ -314,14 +329,20 @@ rules() {
     bb timeout "$RULES_TIMEOUT" $SH_CMD "$SELF" __rules "$@" 8>&- 9>&-
   ) 8>"$RLOCK"
 }
+wlan1_up() { "$IP" link show wlan1 2>/dev/null | bb grep -q '[<,]UP[,>]'; }
+# Failed closed for real: guard.failclosed exists and every action it needed verified (complete=0 means
+# an action didn't take and is retried; a file without the field predates it and counts as complete).
+fc_complete() { [ -f "$GFC" ] && ! bb grep -q 'complete=0' "$GFC"; }
 # guard_pass: one rule-guard pass, and what happens when the repair itself can't complete (S5).
 # A pass is incomplete when rules.lock isn't free within 1 s, the critical section hits its 1 s
-# timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS
-# incomplete passes in a row the guard FAILS CLOSED without iptables or rules.lock (both may be what
+# timeout, or a repair doesn't verify. Every pass retries (every GUARD_PERIOD s). After GUARD_FAILS (1:
+# the first) incomplete pass the guard FAILS CLOSED without iptables or rules.lock (both may be what
 # is stuck): wlan1 goes down while the boundary is wanted (nothing from upstream reaches any listener),
 # and while nui_nocell is wanted an ip rule (pref 89, iif br0 unreachable) stops forwarding from the
 # hotspot (the device's own addresses, the UI, DHCP and DNS stay local). Reported in guard.last and
-# 3605 (guard_state). Both are lifted by the first complete pass.
+# 3605 (guard_state). Each action is verified (wlan1 no longer UP, rule 89 present) before it counts:
+# until both are, guard.failclosed says complete=0, guard_state stays "degraded" and every pass retries
+# them. Both are lifted by the first complete pass.
 guard_pass() {
   RLW=1 rules check; rc=$?
   if [ $rc = 0 ]; then
@@ -336,13 +357,24 @@ guard_pass() {
   fi
   n=$(( $(rd "$RUN/guard.fails" || echo 0) + 1 )); wr "$RUN/guard.fails" "$n"
   [ "$n" = 1 ] && log "guard: pass incomplete (rc=$rc): retrying every $GUARD_PERIOD s"
-  if [ "$n" -ge "$GUARD_FAILS" ] && [ ! -f "$GFC" ]; then
-    w=0; c=0
-    if bb grep -q '^boundary ' "$WANT" 2>/dev/null && has_if wlan1; then "$IP" link set wlan1 down 2>/dev/null; w=1; fi
-    if bb grep -q '^nocell ' "$WANT" 2>/dev/null; then "$IP" rule add iif br0 unreachable pref 89 2>/dev/null; c=1; fi
-    wr "$GFC" "since=$(bb date +%s) wlan1_down=$w br0_unreachable=$c"
-    log "guard: $n incomplete passes in a row: failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
-    wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+  if [ "$n" -ge "$GUARD_FAILS" ] && ! fc_complete; then
+    w=0; c=0; done_=1
+    since=$(bb sed -n 's/^since=\([0-9]*\).*/\1/p' "$GFC" 2>/dev/null); [ -n "$since" ] || since=$(bb date +%s)
+    if bb grep -q '^boundary ' "$WANT" 2>/dev/null && has_if wlan1; then
+      "$IP" link set wlan1 down 2>/dev/null
+      if wlan1_up; then done_=0; log "guard: failing closed: wlan1 is still up (retrying)"; else w=1; fi
+    fi
+    if bb grep -q '^nocell ' "$WANT" 2>/dev/null; then
+      iprule_ok 89 || "$IP" rule add iif br0 unreachable pref 89 2>/dev/null
+      if iprule_ok 89; then c=1; else done_=0; log "guard: failing closed: ip rule 89 did not verify (retrying)"; fi
+    fi
+    wr "$GFC" "since=$since wlan1_down=$w br0_unreachable=$c complete=$done_"
+    if [ "$done_" = 1 ]; then
+      log "guard: pass incomplete ($n in a row): failing closed (wlan1 down=$w, hotspot forwarding blocked=$c)"
+      wr "$RUN/guard.last" "event=failclosed fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+    else
+      wr "$RUN/guard.last" "event=failclose_incomplete fails=$n wlan1_down=$w br0_unreachable=$c at=$(bb date +%s)"
+    fi
   fi
   return 1
 }
@@ -387,10 +419,10 @@ join_conf_for() { # join_conf_for <ssidhex> <out>: a single-network conf from th
   { conf_header; network_block "$SAVED" "$1"; } > "$2.tmp"; bb chmod 600 "$2.tmp"; bb mv -f "$2.tmp" "$2"
   bb grep -q '^network=' "$2"
 }
-merge_candidate() {
-  s=$(profile_ssid "$CAND"); [ -n "$s" ] || return 0
+merge_candidate() { # merge_candidate <profile>: replace the saved entry for its SSID with it
+  c=$1; s=$(profile_ssid "$c"); [ -n "$s" ] || return 0
   { conf_header; [ -f "$SAVED" ] && without_network "$SAVED" "$s" | bb sed '/^ctrl_interface=/d;/^p2p_disabled=/d;/^update_config=/d'
-    bb sed -n '/^network={/,/^}/p' "$CAND"; } > "$SAVED.tmp"
+    bb sed -n '/^network={/,/^}/p' "$c"; } > "$SAVED.tmp"
   bb chmod 600 "$SAVED.tmp"; bb mv -f "$SAVED.tmp" "$SAVED"
 }
 
@@ -542,7 +574,7 @@ restore_dns() { [ -f "$ST/dns.saved" ] && { s=$(rd "$ST/dns.saved"); [ -n "$s" ]
 run_step() {
   [ -f "$MIFICONFIG" ] || { echo reset > "$ST/fail"; return 1; }
   [ -f "$GFC" ] && { echo guard_failclosed > "$ST/fail"; return 1; }   # the guard can't keep the rules: no radio changes
-  eval "d=\${DL_$1:-5}"
+  k=$(echo "$1" | bb tr a-z A-Z); eval "d=\${DL_$k:-5}"   # step "4p" -> DL_4P (the key was case-sensitive: 5 s instead of 15)
   left=$(( FWD_END - $(now) )); [ "$left" -lt "$d" ] && d=$left
   [ "$d" -gt 0 ] || { echo forward_deadline > "$ST/fail"; return 1; }
   jadd "step $1"
@@ -602,23 +634,44 @@ r2() {
 # ApEnabledState with no hostapd and never retry (observed 2026-12-24), so neither the broadcast nor
 # the vendor guard brings the stock AP back. If netd's hostapd is missing, restart it through netd and
 # put wlan0 back into the tethered bridge, which is what Android's tethering would have done.
+# It acts only on a missing or stuck AP (no netd hostapd, or wlan0 not tethered), never because the UI
+# alone is down: a working stock AP whose Jetty or sidecar fails is left alone (killing its hostapd
+# would take the hotspot down for nothing; spec 001 S1).
+stock_tether() { netd_hostapd && tethered; }
 ap_unstick() {
-  stock_verified && return 0
+  stock_tether && return 0
   log "stock AP not back after the broadcast: restarting it through netd (ndc softap startap)"
   # failed stock starts leave hostapd processes behind that would look like a running stock AP
   for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || bb kill "$p" 2>/dev/null; done
-  driver_loaded || "$INSMOD" "$WLAN_KO" >/dev/null 2>&1
-  "$NDC" softap startap >/dev/null 2>&1
+  driver_loaded || bb timeout 5 "$INSMOD" "$WLAN_KO" >/dev/null 2>&1
+  bb timeout 5 "$NDC" softap startap >/dev/null 2>&1
   wait_for 5 netd_hostapd
   bb brctl addif br0 wlan0 >/dev/null 2>&1
   return 0
 }
+# chk <secs> <function...>: run a check (or the R3 wait) as its own process under one hard timeout, so
+# no wget, ndc, insmod or poll inside it can run past the budget (S8)
+chk() { t=$1; shift; bb timeout "$t" $SH_CMD "$SELF" __check "$@" 8>&- 9>&-; }
+# r3_wait: R3's wait for "stock verified", ap_unstick included; always run through chk "$B_R3"
+r3_wait() { wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; }
+# cleanup_file <todo> <attempts>: stock is verified but recovery actions are left (S8): the recovery file
+# stays, as recovery=cleanup, until reconcile has finished them; 3605 reports recovery=verified, cleanup=<todo>
+cleanup_file() { wr "$ST/recovery" "recovery=cleanup" "attempts=${2:-0}" "todo=$1"; log "stock verified; recovery actions still to finish:$1"; }
 # r3 <errcode> <todo>: wait for "stock verified"; else leave recovery=pending for reconcile. In
 # reconcile's terminal pass (NO_RECOVERY_FILE=1) no new recovery file is written and the outcome is
-# "failed", so a later write can never turn a failed recovery back into "pending".
+# "failed", so a later write can never turn a failed recovery back into "pending". The whole wait is
+# bounded by B_R3. Unfinished actions are never dropped: verified with a todo left keeps the file.
+# With STOP_ROLLBACK=1 (stop --rollback, install.sh before restoring the vendor app) a tether without the
+# UI is done ("tethered": the vendor app being replaced may be exactly what broke Jetty), and a recovery
+# file is written only for unfinished radio actions, never because the UI isn't answering (S1).
 r3() {
-  if wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; then
-    del "$ST/recovery"; echo verified
+  if chk "$B_R3" r3_wait; then
+    if [ -n "$(echo $2)" ] && [ "${NO_RECOVERY_FILE:-0}" != 1 ]; then cleanup_file "$2"; else del "$ST/recovery"; fi
+    echo verified
+  elif [ "${STOP_ROLLBACK:-0}" = 1 ]; then
+    if [ -n "$2" ]; then wr "$ST/recovery" "recovery=pending" "attempts=0" "todo=$2"; echo pending
+    elif chk "$V_ONCE" stock_tether; then echo tethered
+    else echo unverified; fi
   elif [ "${NO_RECOVERY_FILE:-0}" = 1 ]; then
     echo failed
   else
@@ -654,18 +707,27 @@ recover() {
 }
 
 # ---------------------------------------------------------------- commit (step 13): one durable decision
+# The commit record carries its own copy of the candidate (run/repeater/commit.conf, written before the
+# commit point), and the roll-forward merges that copy, never whatever candidate.conf holds by then (S4).
+# (A commit file written before that change names candidate.conf itself; it still rolls forward.)
 commit_roll() {
   [ -f "$ST/commit" ] || return 0
-  cm=$(bb sed -n 's/^mode=//p' "$ST/commit"); cn=$(bb sed -n 's/^network=//p' "$ST/commit")
-  [ -f "$CAND" ] && merge_candidate; crash_point roll1
+  cm=$(bb sed -n 's/^mode=//p' "$ST/commit"); cn=$(bb sed -n 's/^network=//p' "$ST/commit"); cc=$(bb sed -n 's/^candidate=//p' "$ST/commit")
+  [ -n "$cc" ] && [ -f "$cc" ] && merge_candidate "$cc"; crash_point roll1
   wr "$ST/mode" "$cm"; [ -n "$cn" ] && wr "$ST/network" "$cn"; crash_point roll2
   block_for_mode "$cm"; crash_point roll3
-  del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND"; crash_point roll4
+  del "$ST/mode.pending" "$ST/prev" "$ST/prev.conf" "$ST/join.conf" "$CAND" "$ST/commit.conf"; crash_point roll4
   : > "$ST/journal"; del "$ST/commit" "$ST/backoff" "$ST/recovery.failed"
 }
 commit() {
   crash_point commit_before
-  wr "$ST/commit" "mode=$REQ_MODE" "network=$TXN_NET" "candidate=$([ -f "$CAND" ] && echo "$CAND")"
+  cc=""
+  if [ -f "$CAND" ]; then
+    { bb cp "$CAND" "$ST/commit.conf.tmp" && bb chmod 600 "$ST/commit.conf.tmp" && bb mv -f "$ST/commit.conf.tmp" "$ST/commit.conf"; } ||
+      { log "commit: couldn't snapshot the candidate"; recover commit_failed 13; return 1; }
+    cc="$ST/commit.conf"
+  fi
+  wr "$ST/commit" "mode=$REQ_MODE" "network=$TXN_NET" "candidate=$cc"
   crash_point commit_after
   commit_roll
   result ok
@@ -701,6 +763,7 @@ txn() { # env: REQ_MODE, TXN_CONF, TXN_NET
       [ "$e" = reset ] && reset_guard      # the reset button: recover first, then hand everything back
       return 1
     fi
+    crash_point "after$s"
   done
   commit
 }
@@ -736,16 +799,21 @@ reconcile_body() {
   if [ -f "$ST/commit" ]; then commit_roll; result ok committed_after_interrupt; fi
   if [ -f "$ST/recovery" ]; then
     todo=$(bb sed -n 's/^todo=//p' "$ST/recovery"); att=$(bb sed -n 's/^attempts=//p' "$ST/recovery")
-    left=""
+    left=""; jwas=0; [ -s "$ST/journal" ] || jwas=1
     for a in $todo; do                            # unload our driver before the flag goes, as in R2c
       case "$a" in r2a) run_stage "$B_R2A" R2a || left="$left r2a" ;; r2b) run_stage "$B_R2B" R2b || left="$left r2b" ;; rmmod) run_stage "$B_R2C" rmmod || left="$left rmmod" ;; esac
     done
+    # the LAN move back journals lan_from/lan_to; that is not an interrupted transition for step 5
+    [ "$jwas" = 1 ] && : > "$ST/journal"
     del "$FLAG"
-    stock_verified || { run_stage 3 bcast; wait_for $((B_R3 / 2)) stock_verified || { ap_unstick; wait_for $((B_R3 - B_R3 / 2)) stock_verified; }; }
-    if stock_verified; then
-      del "$ST/recovery"; [ -z "$left" ] && rules del boundary
+    # verification bounded as in R3: one check, else the broadcast and one R3 wait (S8)
+    if chk "$V_ONCE" stock_verified || { run_stage 3 bcast; chk "$B_R3" r3_wait; }; then
       bb sed -i 's/recovery=pending/recovery=verified/' "$ST/result" 2>/dev/null
-      log "recovery verified"
+      if [ -z "$left" ]; then
+        del "$ST/recovery"; rules del boundary; log "recovery verified"
+      else                                        # verified, but actions are left: keep them (S8), no resume yet
+        cleanup_file "$left" "$att"; END_PASS=1
+      fi
     else
       att=$(( ${att:-0} + 1 ))
       if [ "$att" -ge 3 ]; then
@@ -820,6 +888,12 @@ with_lock() {
 request_body() { # runs under the lock: steps 2-4 of acceptance, then the background continuation
   kind=$1; shift
   if held_against ""; then echo busy_upgrade; return 0; fi
+  # An interrupted transition (a commit still rolling forward, or a non-empty journal) is reconcile's to
+  # finish first (the supervisor starts it): a new request now could rewrite the candidate or the mode
+  # under it (S4). Nothing is touched; the UI retries "busy".
+  if [ -f "$ST/commit" ] || [ -s "$ST/journal" ]; then
+    log "request $kind: refused (busy) until reconcile finishes an interrupted transition"; echo busy; return 0
+  fi
   case "$kind" in
     join)
       hid=$1; rm_=$2; ssid=$3
@@ -883,10 +957,12 @@ bg_body() { # background continuation; the radio lock is the inherited fd 9
 probe_ok() { set -- $(rd "$ST/lease"); [ -n "$4" ] && bb ping -c 1 -W 2 -I wlan1 "$4" >/dev/null 2>&1; }
 ladder() { # one recovery ladder; 0 = uplink back
   [ -f "$GFC" ] && { log "watchdog: the rule guard has failed closed: not bringing the uplink back"; return 1; }
-  log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
-  "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
-  p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
-  wait_for "$DL_LADDER1" probe_ok && return 0
+  if our_wpa; then
+    log "watchdog: uplink lost, ladder step 1 (reassociate + renew)"
+    "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 reassociate >/dev/null 2>&1
+    p=$(pid_of_file "$ST/udhcpc.pid") && bb kill -USR1 "$p" 2>/dev/null
+    wait_for "$DL_LADDER1" probe_ok && return 0
+  fi
   log "watchdog: ladder step 2 (restart the uplink, hotspot stays up)"
   oldch=$(rd "$ST/channel")
   "$WPA_CLI" -p "$WPA_CTRL" -s "$WPA_CTRL" -i wlan1 terminate >/dev/null 2>&1; killpidfile "$ST/wpa.pid"; killpidfile "$ST/udhcpc.pid" USR2
@@ -915,12 +991,14 @@ ensure_tick() { # one pass; returns 1 when the loop should end
   if [ -f "$ST/lease.pending" ] && session_running; then
     with_lock -n renewal_txn; return 0
   fi
-  if session_running; then
-    with_lock -n probe_ok; rc=$?
-    [ $rc = 0 ] && { del "$ST/misses"; return 0; }
-    [ $rc = 75 ] && return 0
-    mi=$(( $(rd "$ST/misses" || echo 0) + 1 )); wr "$ST/misses" "$mi"
-    [ "$mi" -lt "$PROBE_MISSES" ] && return 0
+  if session_running || session_partial; then
+    if session_running; then                       # a partial session skips the probe: the uplink is down
+      with_lock -n probe_ok; rc=$?
+      [ $rc = 0 ] && { del "$ST/misses"; return 0; }
+      [ $rc = 75 ] && return 0
+      mi=$(( $(rd "$ST/misses" || echo 0) + 1 )); wr "$ST/misses" "$mi"
+      [ "$mi" -lt "$PROBE_MISSES" ] && return 0
+    fi
     del "$ST/misses"
     with_lock -n ladder; rc=$?
     if [ $rc = 0 ]; then
@@ -946,7 +1024,8 @@ ensure_tick() { # one pass; returns 1 when the loop should end
   with_lock -n resume_path
   return 0
 }
-renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, apply it, rebuild table 100
+renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, apply it, rebuild table 100 and DNS
+  old=$(set -- $(rd "$ST/lease"); echo "$1/$2")
   set -- $(rd "$ST/lease.pending")
   jadd "renewal"
   T0=$(now)
@@ -955,7 +1034,8 @@ renewal_txn() { # lease.pending: move the LAN if the new lease overlaps it, appl
     bb timeout 30 $SH_CMD "$SELF" __lanmove "$to" 8>&- 9>&- || { del "$ST/lease.pending"; : > "$ST/journal"; STOP_RESULT=renewal_failed stop_body; backoff_next; return 0; }
     res=lan_moved_on_renewal
   else res=lease_renewed; fi
-  "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$1/$2" dev wlan1 2>/dev/null
+  # the address is re-applied only when it changed (a DNS-only renewal keeps wlan1 as it is)
+  [ "$old" = "$1/$2" ] || { "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$1/$2" dev wlan1 2>/dev/null; }
   bb mv -f "$ST/lease.pending" "$ST/lease"
   rules del session; rules add session
   shift 4; [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }
@@ -970,10 +1050,11 @@ dhcp_event() {
       len=$(mask2len "${subnet:-255.255.255.0}"); net=$(net_of "$ip" "$len")
       line="$ip $len $net/$len ${router%% *} $dns"
       if [ "$1" = renew ] && [ -s "$ST/lease" ]; then
-        set -- $(rd "$ST/lease")
-        if [ "$1 $3 $4" = "$ip $net/$len ${router%% *}" ]; then wr "$ST/lease" "$line"; return 0; fi
-        # Changed lease: never apply it here. If it overlaps the LAN, wlan1 and br0 would overlap;
-        # either way the renewal transaction (ensure) applies it and rebuilds table 100.
+        [ "$(rd "$ST/lease")" = "$line" ] && return 0
+        # Changed lease (address, subnet, router OR the DNS servers): never apply it here. If it overlaps
+        # the LAN, wlan1 and br0 would overlap; either way the renewal transaction (ensure) applies it and
+        # rebuilds table 100, its pref-92+ "to <dns>" rules and dnsmasq's upstreams (S6: a DNS-only
+        # change used to rewrite the lease here and leave all three on the old servers).
         wr "$ST/lease.pending" "$line"; log "dhcp: renewed lease changed, left for the renewal transaction"; return 0
       fi
       "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
@@ -1005,7 +1086,7 @@ scan_body() {
 status_body() {
   echo "mode=$(mode)"
   echo "mode_pending=$(rd "$ST/mode.pending")"
-  if session_running; then echo "active=wifi"; elif [ "$(mode)" = wifi ]; then echo "active=none"; else echo "active=4g"; fi
+  if session_running; then echo "active=wifi"; elif session_partial || [ "$(mode)" = wifi ]; then echo "active=none"; else echo "active=4g"; fi
   echo "network=$(rd "$ST/network")"
   if session_running; then
     set -- $(rd "$ST/lease")
@@ -1018,11 +1099,16 @@ status_body() {
   fi
   echo "lan_address=$(lan).1"
   echo "result=$(rd "$ST/result")"
-  if [ -f "$ST/recovery" ]; then echo "recovery=pending"; else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
+  rv=$(bb sed -n 's/^recovery=//p' "$ST/recovery" 2>/dev/null)
+  if [ "$rv" = cleanup ]; then echo "recovery=verified"
+  elif [ -f "$ST/recovery" ]; then echo "recovery=pending"
+  else echo "recovery=$(rd "$ST/result" | bb sed -n 's/.*recovery=\([a-z]*\).*/\1/p')"; fi
+  echo "cleanup=$([ "$rv" = cleanup ] && echo $(bb sed -n 's/^todo=//p' "$ST/recovery"))"
   if hold_token >/dev/null 2>&1; then echo "hold=1"; else echo "hold=0"; fi
-  if [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
+  if [ "$rv" = cleanup ]; then echo "resume_blocked=cleanup_pending"
+  elif [ -f "$ST/recovery" ]; then echo "resume_blocked=recovery_pending"
   elif resume_blocked; then echo "resume_blocked=recovery_failed"; else echo "resume_blocked="; fi
-  if [ -f "$GFC" ]; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
+  if fc_complete; then echo "guard_state=failclosed"; elif [ -s "$RUN/guard.fails" ] || [ -f "$GFC" ]; then echo "guard_state=degraded"; else echo "guard_state=ok"; fi
   echo "guard_last=$(rd "$RUN/guard.last")"
   echo "watchdog_last=$(rd "$RUN/watchdog.last")"
   echo "clients=$(bb awk '$6=="br0" && $3=="0x2"' "$ARP" 2>/dev/null | bb wc -l)"
@@ -1038,10 +1124,15 @@ status_body() {
 # (ensure). The rule guard and the sidecar httpd are NOT radio processes and keep running.
 ensure_alive() { p=$(pid_of_file "$RUN/ensure.pid") && cmdline "$p" | bb grep -q 'repeater.sh ensure'; }
 ensure_gone() { ! ensure_alive; }
+# With --rollback, a recovery file that lists no unfinished radio action while netd's hostapd is up and
+# wlan0 tethered only says that the UI isn't answering: it doesn't block the rollback (S1), which may be
+# exactly what brings Jetty back. Unfinished actions, a missing tether or a commit still do.
+recovery_ui_only() { [ -z "$(bb sed -n 's/^todo=//p' "$ST/recovery" | bb tr -d ' ')" ] && stock_tether; }
 radio_exclusive() {
   [ ! -f "$FLAG" ] || { echo "flag present"; return 1; }
   [ ! -s "$ST/journal" ] || { echo "journal not empty"; return 1; }
-  [ ! -f "$ST/recovery" ] && [ ! -f "$ST/commit" ] || { echo "recovery or commit pending"; return 1; }
+  [ ! -f "$ST/commit" ] || { echo "commit pending"; return 1; }
+  if [ -f "$ST/recovery" ] && ! { [ "$1" = --rollback ] && recovery_ui_only; }; then echo "recovery pending"; return 1; fi
   our_hostapd && { echo "our hostapd running"; return 1; }
   our_wpa && { echo "our wpa_supplicant running"; return 1; }
   pid_of_file "$ST/udhcpc.pid" >/dev/null && { echo "our udhcpc running"; return 1; }
@@ -1057,7 +1148,7 @@ stock_report() { # "stock verified", saying which part is missing
   echo ok
 }
 handoff_body() {
-  radio_exclusive || return 1
+  radio_exclusive "$1" || return 1
   if [ "$1" = --rollback ]; then echo ok; return 0; fi
   stock_verified || { echo "stock hotspot not verified"; return 1; }
   echo ok
@@ -1068,6 +1159,7 @@ sh_start_wrap() { # start <mode> <network>: the committed network, from the save
   REQ_MODE=$1 TXN_CONF="$ST/join.conf" TXN_NET=$2 txn
 }
 sh_stop_wrap() { user_action; stop_body; }
+sh_stop_rollback() { user_action; STOP_ROLLBACK=1 stop_body; }
 sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (which ends in the resume path)
   t=$(hold_token 2>/dev/null); [ -n "$t" ] && [ "$t" != "$1" ] && { echo busy_upgrade; return 76; }
   del "$ST/hold"; log "upgrade hold removed: resuming"
@@ -1076,8 +1168,8 @@ sh_resume_wrap() { # resume --token T: remove the hold, then ALL of reconcile (w
 }
 
 # ---------------------------------------------------------------- dispatch
-tok=""
-args_tok() { while [ $# -gt 0 ]; do [ "$1" = --token ] && tok=$2 && shift; shift; done; }
+tok=""; rollback=0
+args_tok() { while [ $# -gt 0 ]; do [ "$1" = --token ] && tok=$2 && shift; [ "$1" = --rollback ] && rollback=1; shift; done; }
 setup_dirs
 cmd=$1; [ $# -gt 0 ] && shift
 case "$cmd" in
@@ -1086,6 +1178,7 @@ case "$cmd" in
   __rules) rules_cs_body "$@"; exit $? ;;
   __ladder2) ladder2_body; exit $? ;;
   __lanmove) lan_move "$1"; exit $? ;;
+  __check) "$@"; exit $? ;;
   __bg) bg_body "$@"; exit $? ;;
   dhcp-event) dhcp_event "$@"; exit 0 ;;
   guard)
@@ -1108,7 +1201,7 @@ case "$cmd" in
     case "$cmd" in
       start) n=$(rd "$ST/network"); m=$(mode); [ "$m" = 4g ] && m=wifi_backup
              with_lock "$DL_LOCK" sh_start_wrap "$m" "$n" ;;
-      stop) with_lock "$DL_LOCK" sh_stop_wrap ;;
+      stop) if [ "$rollback" = 1 ]; then with_lock "$DL_LOCK" sh_stop_rollback; else with_lock "$DL_LOCK" sh_stop_wrap; fi ;;
       resume) with_lock "$HOLD_WAIT" sh_resume_wrap "$tok" ;;
     esac
     rc=$?; [ $rc = 75 ] && echo busy; exit $rc ;;
@@ -1120,5 +1213,5 @@ case "$cmd" in
   ensure)
     if [ "$1" = --once ]; then ensure_tick; exit 0; fi
     while ensure_tick; do bb sleep "$PROBE_EVERY"; done; exit 0 ;;
-  *) bb sed -n '2,22p' "$SELF" >&2; exit 2 ;;
+  *) bb sed -n '2,24p' "$SELF" >&2; exit 2 ;;
 esac

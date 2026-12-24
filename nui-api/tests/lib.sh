@@ -192,7 +192,7 @@ echo "iw $*" >> "$W/calls.log"
 case " $* " in *" p2p0 "*) echo "iw $*" >> "$W/violations"; exit 1 ;; esac
 case "$*" in
   "dev wlan0 info") [ -d "$W/net/wlan0" ] && echo "	type $(cat "$W/net/wlan0/type")" ;;
-  "dev wlan0 set type __ap") echo AP > "$W/net/wlan0/type" ;;
+  "dev wlan0 set type __ap") echo AP > "$W/net/wlan0/type"; echo 1 > "$W/con_mode" ;;   # as on the MF800: retyping wlan0 to AP flips con_mode
   "dev wlan0 interface add wlan1 type __p2pcl") [ "$(cat "$W/net/wlan0/type")" = AP ] || exit 1; mkdir -p "$W/net/wlan1" ;;
   "dev wlan1 del") rmdir "$W/net/wlan1" 2>/dev/null ;;
   "dev wlan1 scan") cat "$W/scan.txt" 2>/dev/null ;;

@@ -143,6 +143,10 @@ held_against() { t=$(hold_token) || return 1; [ -n "$1" ] && [ "$1" = "$t" ] && 
 # ---------------------------------------------------------------- live radio state
 stock_driver() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null && [ "$(rd "$CON_MODE")" = 1 ]; }
 client_driver() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null && [ "$(rd "$CON_MODE")" = 0 ]; }
+# The driver sets con_mode to 1 as soon as wlan0 is retyped to AP (step 6, observed on the MF800), so
+# con_mode can't tell a running session from the stock AP. wlan1 can: the stock AP-mode driver refuses
+# a second interface, so the driver loaded plus wlan1 present means our layout.
+our_radio() { driver_loaded && has_if wlan1; }
 driver_loaded() { bb grep -q '^wlan ' "$MODULES" 2>/dev/null; }
 has_if() { [ -d "$SYSNET/$1" ]; }
 netd_hostapd() { for p in $(bb pidof hostapd 2>/dev/null); do cmdline "$p" | bb grep -q nui-hostapd || return 0; done; return 1; }
@@ -160,7 +164,7 @@ ui_ok() { http_ok "http://$(lan).1/" && http_ok "http://$(lan).1:8088/cgi-bin/ap
 # "Stock verified" (§3): netd's hostapd, wlan0 tethered, Jetty AND the sidecar answering. Same everywhere.
 stock_verified() { netd_hostapd && tethered && ui_ok; }
 stock_handoff() { netd_hostapd && stock_driver && tethered && [ ! -f "$FLAG" ] && [ ! -s "$ST/journal" ]; }
-session_running() { [ -f "$FLAG" ] && our_wpa && our_hostapd && has_if wlan1 && client_driver; }
+session_running() { [ -f "$FLAG" ] && our_wpa && our_hostapd && our_radio; }
 own_state() { session_running && [ ! -s "$ST/journal" ]; }
 ours_present() { our_wpa || our_hostapd || has_if wlan1 || pid_of_file "$ST/udhcpc.pid" >/dev/null || bb grep -q '^session ' "$WANT" 2>/dev/null; }
 
@@ -258,7 +262,8 @@ chain_build() { # chain_build <table> <chain>: create, fill, hook LAST (a half-b
 chain_unhook() { [ -n "$3" ] || return 0; while ipt "$1" -D "$3" -j "$2"; do :; done; }
 chain_remove() { chain_unhook "$1" "$2" "$3"; ipt "$1" -F "$2"; ipt "$1" -X "$2"; }
 iprule_ok() { "$IP" rule show 2>/dev/null | bb grep -q "^$1:"; }
-route_ok() { "$IP" route show table 100 2>/dev/null | bb grep -qF "$(echo "$*" | bb awk '{print $1, $2, $3}')"; }
+# ip prints "unreachable default  metric 1000" with two spaces: compare with runs of spaces squeezed
+route_ok() { "$IP" route show table 100 2>/dev/null | bb tr -s ' ' | bb grep -qF "$(echo "$*" | bb awk '{print $1, $2, $3}')"; }
 
 # Critical section body (runs as its own process under "timeout 1", with rules.lock held by the parent).
 rules_cs_body() {
@@ -567,8 +572,12 @@ stage() {
          has_if wlan1 && "$IP" -4 addr flush dev wlan1 2>/dev/null; return 0 ;;
     R2b) [ "$(lan)" = "$LAN_DEFAULT" ] && [ "$(br0_lan)" = "$LAN_DEFAULT" ] && return 0
          lan_move "$LAN_DEFAULT" ;;
-    rmmod) has_if wlan1 && "$IW" dev wlan1 del >/dev/null 2>&1
-           driver_loaded && ! stock_driver && { "$RMMOD" wlan >/dev/null 2>&1 || return 1; }; return 0 ;;
+    rmmod) # Ours if wlan1 exists or the flag is still up (R2c unloads before dropping the flag). Not
+           # "! stock_driver": con_mode is 1 in our session too, so that test skipped the unload on the
+           # MF800, and Android's own driver load then failed ("Failed to load driver for softap").
+           o=0; { has_if wlan1 || [ -f "$FLAG" ]; } && o=1
+           has_if wlan1 && "$IW" dev wlan1 del >/dev/null 2>&1
+           [ $o = 1 ] && driver_loaded && { "$RMMOD" wlan >/dev/null 2>&1 || return 1; }; return 0 ;;
     bcast) "$AM" broadcast -a com.mififorge.REPEATER --ez on false >/dev/null 2>&1; return 0 ;;
   esac
 }
@@ -622,7 +631,7 @@ txn_cleanup() { del "$ST/mode.pending" "$CAND" "$ST/prev" "$ST/prev.conf" "$ST/j
 recover() {
   err=$1; st=$2
   log "recovering from $err at step $st (from $TXN_FROM)"
-  if [ "$TXN_FROM" = own ] && [ -f "$ST/prev" ] && client_driver && has_if wlan1; then
+  if [ "$TXN_FROM" = own ] && [ -f "$ST/prev" ] && our_radio; then
     if bb timeout "$B_R1" $SH_CMD "$SELF" __stage R1 8>&- 9>&-; then
       txn_cleanup; block_for_mode "$(mode)"
       result "$err" "step=$st" restored=prev recovery=verified
@@ -752,7 +761,7 @@ reconcile_body() {
   fi
   if [ -s "$ST/journal" ]; then
     log "reconcile: interrupted transition"
-    TXN_FROM=stock; [ -f "$ST/prev" ] && client_driver && has_if wlan1 && TXN_FROM=own; export TXN_FROM
+    TXN_FROM=stock; [ -f "$ST/prev" ] && our_radio && TXN_FROM=own; export TXN_FROM
     recover interrupted reconcile
     : > "$ST/journal"
     [ -f "$ST/recovery" ] && { END_PASS=1; log "reconcile: recovery pending after the interrupted transition: no resume in this pass"; }

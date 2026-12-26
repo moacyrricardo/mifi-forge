@@ -268,7 +268,24 @@ chain_build() { # chain_build <table> <chain>: create, fill, hook LAST (a half-b
 }
 chain_unhook() { [ -n "$3" ] || return 0; while ipt "$1" -D "$3" -j "$2"; do :; done; }
 chain_remove() { chain_unhook "$1" "$2" "$3"; ipt "$1" -F "$2"; ipt "$1" -X "$2"; }
-iprule_ok() { "$IP" rule show 2>/dev/null | bb grep -q "^$1:"; }
+# iprule_ok <pref> [selector...]: a rule at <pref> and, when a selector is given, with exactly that
+# selector. Checking the pref alone kept "90: from <old address>" after a new lease changed the uplink
+# address (observed on the MF800, 2026-12-26: .148 -> .165). ip prints "from all" for rules without a
+# source ("91: from all iif br0 lookup 100"), and tabs: both are normalised before comparing.
+iprule_ok() {
+  _rp=$1; shift
+  "$IP" rule show 2>/dev/null | bb awk -v p="$_rp:" -v s="$*" '$1==p {
+    $1=""; l=$0; gsub(/[ \t]+/, " ", l); sub(/^ /, "", l); sub(/ $/, "", l); sub(/^from all /, "", l)
+    if (s == "" || l == s || index(l, s " ") == 1) f=1 } END{exit !f}'
+}
+# iprule_set <pref> <selector...>: make the rule at <pref> exactly this one (any other rule at that pref,
+# e.g. one with a stale address, is deleted first)
+iprule_set() {
+  iprule_ok "$@" && return 0
+  _rp=$1; shift
+  while "$IP" rule del pref "$_rp" 2>/dev/null; do :; done
+  "$IP" rule add "$@" pref "$_rp" 2>/dev/null
+}
 # ip prints "unreachable default  metric 1000" with two spaces: compare with runs of spaces squeezed
 route_ok() { "$IP" route show table 100 2>/dev/null | bb tr -s ' ' | bb grep -qF "$(echo "$*" | bb awk '{print $1, $2, $3}')"; }
 
@@ -280,8 +297,7 @@ rules_cs_body() {
     add)
       bb grep -v "^$g " "$WANT" > "$WANT.tmp"; group_lines "$g" >> "$WANT.tmp"; bb chmod 600 "$WANT.tmp"; bb mv -f "$WANT.tmp" "$WANT"
       bb awk -v g="$g" '$1==g && $2=="chain" {print $3, $4}' "$WANT" | while read -r t c; do chain_ok "$t" "$c" || chain_build "$t" "$c"; done
-      bb awk -v g="$g" '$1==g && $2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" || "$IP" rule add $sel pref "$pref" 2>/dev/null; done
+      bb awk -v g="$g" '$1==g && $2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do iprule_set "$pref" $sel; done
       bb awk -v g="$g" '$1==g && $2=="route" {print}' "$WANT" | while read -r _ _ spec; do "$IP" route replace $spec table 100 2>/dev/null; done ;;
     del)
       bb grep "^$g " "$WANT" > "$RUN/.old.$$"
@@ -306,10 +322,10 @@ rules_cs_body() {
       # ip rules and table-100 routes: a repair is logged (and the pass counts as complete) only once
       # it verifies (S5)
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" && continue
-        "$IP" rule add $sel pref "$pref" 2>/dev/null
-        if iprule_ok "$pref"; then
-          log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
+        iprule_ok "$pref" $sel && continue
+        iprule_set "$pref" $sel
+        if iprule_ok "$pref" $sel; then
+          log "guard: re-added ip rule $pref ($sel)"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
         else log "guard: re-adding ip rule $pref did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
@@ -978,7 +994,7 @@ ladder() { # one recovery ladder; 0 = uplink back
     log "watchdog: upstream moved to channel $(rd "$ST/channel"): restarting our hostapd"
     stop_our_hostapd; bb timeout "$DL_10" $SH_CMD "$SELF" __step 10 8>&- 9>&- || return 1
   fi
-  # Refresh routing from the new lease (rule 90 is keyed by pref: rebuild, don't just top up) and DNS.
+  # Refresh routing from the new lease (rebuilt, so rules for old DNS servers go too) and DNS.
   rules del session; rules add session
   set -- $(rd "$ST/lease"); shift 4
   [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }

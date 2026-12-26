@@ -865,6 +865,41 @@ t_renewal_with_new_dns_only_rebuilds_dns() {
   ok session_up
 }
 
+t_renewal_with_new_address_rebuilds_rule_90() {
+  # On the MF800 the uplink address changed (.148 -> .165) and ip rule 90 kept "from <old address>":
+  # rules were checked by pref only
+  connect_home
+  ip=192.168.1.77 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ -f "$NUI/run/repeater/lease.pending" ]
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lease_renewed"
+  has "$W/iprules" "^90:.*from 192.168.1.77 lookup 100"
+  hasnt "$W/iprules" "from 192.168.1.50"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90"
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.77/24 "wlan1 re-addressed"
+}
+
+t_stale_ip_rule_selector_is_replaced() {
+  connect_home
+  # the guard: a rule at pref 90 with another address is not "present"
+  sed -i 's/^90:.*/90:\tfrom 192.168.1.99 lookup 100/' "$W/iprules"
+  rep guard --once
+  has "$W/iprules" "^90:.*from 192.168.1.50 lookup 100"
+  hasnt "$W/iprules" "192.168.1.99"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90"
+  has "$NUI/run/repeater.log" "guard: re-added ip rule 90 (from 192.168.1.50 lookup 100)"
+  # ip's own spelling ("from all" for rules without a source) counts as present: no repair loop
+  sed -i 's/^91:.*/91:\tfrom all iif br0 lookup 100/; s/^92:.*/92:\tfrom all to 192.168.1.1 lookup 100/' "$W/iprules"
+  : > "$NUI/run/repeater.log"
+  rep guard --once
+  hasnt "$NUI/run/repeater.log" "re-added ip rule"
+  # "rules add" replaces a rule whose pref exists with another selector (a lease rewritten under it)
+  echo "192.168.1.88 24 192.168.1.0/24 192.168.1.1 192.168.1.1" > "$NUI/run/repeater/lease"
+  RULES_TIMEOUT=5 "$REAL_BB" sh "$REPEATER" __rules add session
+  has "$W/iprules" "^90:.*from 192.168.1.88 lookup 100"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90 after rules add"
+}
+
 t_verified_recovery_keeps_unfinished_cleanup() {
   # S8: r3 dropped its todo list once stock verified, so a failed LAN move back (R2b) was never retried
   add_ap Clash clash-horse1 "192.168.100.77 255.255.255.0 192.168.100.254 192.168.100.254"
@@ -918,7 +953,7 @@ for t in t_success t_hotspot_ssid_unsafe_for_a_config_line_uses_hex t_fail_step7
          t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
          t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
          t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify \
-         t_renewal_with_new_dns_only_rebuilds_dns t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
+         t_renewal_with_new_dns_only_rebuilds_dns t_renewal_with_new_address_rebuilds_rule_90 t_stale_ip_rule_selector_is_replaced t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

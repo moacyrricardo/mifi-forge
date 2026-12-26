@@ -160,7 +160,8 @@ echo "ip $*" >> "$W/calls.log"
 [ "$1" = -4 ] && shift
 case "$1 $2" in
   "addr show") [ -f "$W/addr/$4" ] && echo "    inet $(cat "$W/addr/$4") scope global $4"; exit 0 ;;
-  "addr flush") rm -f "$W/addr/$4"; exit 0 ;;
+  "addr flush") rm -f "$W/addr/$4"   # as the kernel does: the last IPv4 address gone takes every route through the device
+                grep -v " dev $4\$" "$W/routes100" > "$W/r.n"; mv "$W/r.n" "$W/routes100"; exit 0 ;;
   "addr add") [ -f "$W/addr_add_fail" ] && [ "$5" = br0 ] && exit 2; echo "$3" > "$W/addr/$5"; exit 0 ;;
   "link show") [ -d "$W/net/$3" ] || exit 1   # as on the MF800: wlan0 is enslaved to br0 while tethered
                m=""; [ "$3" = wlan0 ] && [ -f "$W/tethered" ] && m=" master br0"

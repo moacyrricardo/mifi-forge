@@ -1072,14 +1072,25 @@ dhcp_event() {
     bound|renew)
       len=$(mask2len "${subnet:-255.255.255.0}"); net=$(net_of "$ip" "$len")
       line="$ip $len $net/$len ${router%% *} $dns"
-      if [ "$1" = renew ] && [ -s "$ST/lease" ]; then
-        [ "$(rd "$ST/lease")" = "$line" ] && return 0
+      # While a session holds a lease, "bound" is not only the first lease: when a renewal goes
+      # unanswered the lease runs out and udhcpc starts over (deconfig, then bound). Re-applying wlan1's
+      # address then removed its only IPv4 address for a moment, and the kernel drops every route
+      # through wlan1 with it, table 100's included (the guard re-added them within 2 s, every 2 h on
+      # the MF800, 2026-12-26), and a new address was applied without the renewal transaction, so
+      # rule 90 kept the old one. Both events are handled alike now.
+      if [ -s "$ST/lease" ]; then
+        if [ "$(rd "$ST/lease")" = "$line" ]; then
+          # unchanged: wlan1 keeps its address (and so its routes); only a missing one is added back
+          "$IP" -4 addr show dev wlan1 2>/dev/null | bb grep -q "inet $ip/$len " || "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
+          return 0
+        fi
         # Changed lease (address, subnet, router OR the DNS servers): never apply it here. If it overlaps
         # the LAN, wlan1 and br0 would overlap; either way the renewal transaction (ensure) applies it and
         # rebuilds table 100, its pref-92+ "to <dns>" rules and dnsmasq's upstreams (S6: a DNS-only
         # change used to rewrite the lease here and leave all three on the old servers).
-        wr "$ST/lease.pending" "$line"; log "dhcp: renewed lease changed, left for the renewal transaction"; return 0
+        wr "$ST/lease.pending" "$line"; log "dhcp: $1: lease changed, left for the renewal transaction"; return 0
       fi
+      log "dhcp: $1: first lease on wlan1"
       "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
       wr "$ST/lease" "$line" ;;
     deconfig) [ -s "$ST/lease" ] || "$IP" -4 addr flush dev wlan1 2>/dev/null ;;

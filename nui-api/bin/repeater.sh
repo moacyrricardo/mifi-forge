@@ -434,7 +434,14 @@ write_hostapd_conf() {
   psk=$(jsonv WIFIpassword | "$WPA_PASSPHRASE" "$ssid" 2>/dev/null | bb sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
   [ -n "$ssid" ] && [ -n "$psk" ] && [ -n "$ch" ] || return 1
   f="$WIFIDIR/nui-hostapd.conf"
-  { printf 'interface=wlan0\ndriver=nl80211\nctrl_interface=%s/nui-hostapd\nssid2=%s\nhw_mode=g\nchannel=%s\n' "$WIFIDIR" "$(hexof "$ssid")" "$ch"
+  # Plain ssid= is what phones were proven to use on the MF800 (2026-12-26); ssid2=<hex> only for an
+  # SSID that can't sit on a config line as is (non-printable or non-ASCII bytes, edge spaces).
+  sl="ssid=$ssid"
+  { [ -n "$(printf '%s' "$ssid" | bb tr -d ' -~')" ] || case "$ssid" in " "*|*" ") true ;; *) false ;; esac; } && sl="ssid2=$(hexof "$ssid")"
+  # 802.11n + WMM, open-system auth and a station limit: without them the hotspot came up but a phone
+  # couldn't use it; with them it joined and browsed (observed on the MF800, 2026-12-26).
+  { printf 'interface=wlan0\ndriver=nl80211\nctrl_interface=%s/nui-hostapd\n%s\nhw_mode=g\nchannel=%s\n' "$WIFIDIR" "$sl" "$ch"
+    printf 'ieee80211n=1\nwmm_enabled=1\nauth_algs=1\nmax_num_sta=10\n'
     printf 'bridge=br0\nignore_broadcast_ssid=%s\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_psk=%s\n' "$hid" "$psk"; } > "$f.tmp" || return 1
   # SELinux keeps hostapd out of /data/local: the config lives in /data/misc/wifi, system:wifi 660.
   bb chown 1000:1010 "$f.tmp" 2>/dev/null; bb chmod 660 "$f.tmp"; bb mv -f "$f.tmp" "$f"

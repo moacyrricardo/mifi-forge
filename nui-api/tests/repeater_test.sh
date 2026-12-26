@@ -43,11 +43,27 @@ t_success() {
   has "$W/hostapd.conf.seen" "^wpa_psk=[0-9a-f]\{64\}$"
   has "$W/hostapd.conf.seen" "^channel=6$"
   has "$W/hostapd.conf.seen" "^bridge=br0$"
+  # the config a phone could use on the MF800 (2026-12-26): plain ssid=, 802.11n + WMM, open auth, 10 stations
+  has "$W/hostapd.conf.seen" "^ssid=MIFI-TEST$"
+  hasnt "$W/hostapd.conf.seen" "^ssid2="
+  has "$W/hostapd.conf.seen" "^ieee80211n=1$"
+  has "$W/hostapd.conf.seen" "^wmm_enabled=1$"
+  has "$W/hostapd.conf.seen" "^auth_algs=1$"
+  has "$W/hostapd.conf.seen" "^max_num_sta=10$"
   # flag is world-readable (the vendor app, uid 1000, reads it); private state is not
   eq "$(stat -c %a "$NUI/run/repeater.on")" 644 "flag mode"
   eq "$(stat -c %a "$NUI/run/repeater")" 700 "state dir mode"
   eq "$(stat -c %a "$NUI/wifi/wpa_supplicant.conf")" 600 "saved networks mode"
   hasnt "$W/calls.log" "wpa_supplicant .* -d"
+}
+
+t_hotspot_ssid_unsafe_for_a_config_line_uses_hex() {
+  # an SSID that can't sit on a config line as is (non-ASCII here, or edge spaces) keeps ssid2=<hex>
+  sed -i "s/\"WIFIssid\":\"MIFI-TEST\"/\"WIFIssid\":\"$(printf 'Caf\303\251 ')\"/" "$W/mificonfig.json"
+  connect_home
+  has "$NUI/run/repeater/result" "code=ok"
+  has "$W/hostapd.conf.seen" "^ssid2=436166c3a920$"
+  hasnt "$W/hostapd.conf.seen" "^ssid="
 }
 
 t_fail_step7_from_stock() {
@@ -884,7 +900,7 @@ t_r3_is_bounded_by_its_budget() {
   rm "$W/ndc_hang"
 }
 
-for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
+for t in t_success t_hotspot_ssid_unsafe_for_a_config_line_uses_hex t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
          t_guard_repairs_and_respects_want t_renewal_no_free_subnet_stops t_renewal_with_free_subnet_moves_lan \

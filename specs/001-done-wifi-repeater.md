@@ -792,7 +792,10 @@ Throughout, the same ports must keep answering from a hotspot client.
 `/data/local/tmp` or `/data/local/nui`**) takes the SSID, hidden flag and access-control files from the
 vendor's settings, and sets:
 
-- `channel=<upstream channel>`
+- `ssid=<name>` when the SSID is printable ASCII without leading or trailing spaces, else `ssid2=<hex>`
+- `channel=<upstream channel>`, `hw_mode=g`, `ieee80211n=1`, `wmm_enabled=1`
+- `auth_algs=1`, `max_num_sta=10` (with these and plain `ssid=`, a phone joined and browsed through the
+  repeater on the MF800; without them it couldn't use the hotspot)
 - `bridge=br0`
 - `ctrl_interface=/data/misc/wifi/nui-hostapd`
 - `wpa=2`, `wpa_key_mgmt=WPA-PSK`, `rsn_pairwise=CCMP`

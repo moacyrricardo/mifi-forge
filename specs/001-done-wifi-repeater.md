@@ -186,6 +186,17 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
      `/system` at boot ("new version 1 better than installed 1"). With `-r` the manifest stays binary,
      so decode it with apktool `--force-manifest` and set `versionInfo` in `apktool.yml`, or patch the
      binary manifest directly.
+  6. `LedController`, while the flag exists. On battery its 100 ms `handle_power` tick reaches the
+     5-minute standby, turns every LED off and calls `stopAP()` (`setWifiApEnabled(false)`); later
+     activity calls `startAP()`. Both would fight our `hostapd`. And the Wi-Fi LED follows Android's AP
+     events, so it went dark when we stood aside, while our hotspot ran.
+     - `setMode`: for LED 0 (Wi-Fi), colour 0 ("off") becomes 1, so the Wi-Fi LED stays lit.
+     - `handle_power`: the flag counts as activity (as a blinking Wi-Fi LED does), so standby never
+       starts.
+     - `handle_wifi`: no `startAP()`/`stopAP()`. A restore (`action` ≠ 0) only relights the Wi-Fi LED.
+
+  A re-patched app keeps versionCode 1001. `install.sh` sees the installed one as ours (an upgrade)
+  and replaces it with `pm install -r`.
 - `build.sh` runs `apktool 3.0.3` to rebuild, then `jarsigner -digestalg SHA-256 -sigalg SHA256withRSA`
   with the AOSP `platform.pk8` / `platform.x509.pem`. JDK 25 refuses SHA-1, and Android 4.4 accepts
   SHA-256 v1 signatures. Add `zipalign` if it is available.

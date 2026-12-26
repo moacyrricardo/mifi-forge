@@ -15,6 +15,10 @@ script exits 2 naming the anchor. The edits:
   4. A broadcast com.mififorge.REPEATER, boolean extra "on": true -> HandleUnBindCommand(),
      false -> HandleBindCommand(saved ssid, saved password).
   5. versionCode raised above the stock 1, so PackageManager keeps the update across reboots.
+  6. LedController, while the flag exists: (a) setMode keeps the Wi-Fi LED (led 0) lit, since our
+     hostapd serves the hotspot while Android reports its AP as off; (b) handle_power counts the flag
+     as activity, so the 5-minute standby (all LEDs off + stopAP()) never fires; (c) handle_wifi
+     never starts or stops the vendor AP, and on a restore only relights the Wi-Fi LED.
 
 The flag path and the broadcast (name + extra) are a stable contract with repeater.sh: changing them
 needs a new broadcast name and a preflight check in install.sh.
@@ -32,6 +36,7 @@ WAC = "smali/com/mifiservice/device/WifiApController.smali"
 RAR = "smali/com/mifiservice/service/MifiService$RefreshAlarmReceiver.smali"
 SVC = "smali/com/mifiservice/service/MifiService.smali"
 RRX = "smali/com/mifiservice/service/MifiService$RemoteReceiver.smali"
+LED = "smali/com/mifiservice/device/LedController.smali"
 
 CHECK = ("    invoke-static {{}}, Lcom/mifiservice/device/WifiApController;->nuiRepeaterOn()Z\n\n"
          "    move-result {r}\n\n"
@@ -61,6 +66,29 @@ ANCHOR_FILTER = ("    const-string v0, \"com.android.Remote.SET.WIFI\"\n\n"
                  "    invoke-virtual {v7, v0}, Landroid/content/IntentFilter;->addAction(Ljava/lang/String;)V\n")
 ANCHOR_RECV = "    const-string v7, \"com.android.Remote.SET.WIFI\"\n"
 ANCHOR_RECV_METHOD = ".method public onReceive(Landroid/content/Context;Landroid/content/Intent;)V\n    .locals 11\n"
+
+# 6: LedController. Anchors sit right after each method's prologue constants (registers are free there).
+NUI_CALL = "    invoke-static {}, Lcom/mifiservice/device/WifiApController;->nuiRepeaterOn()Z\n\n"
+ANCHOR_LED_MODE = "    const/4 v3, 0x3\n\n    .line 342\n"        # setMode(led p1, color p2, blink p3), .locals 8
+ANCHOR_LED_POWER = "    const/4 v3, 0x0\n\n    .line 155\n"       # handle_power(usb p1, wifi p2, powerkey p3), .locals 8
+ANCHOR_LED_WIFI_METHOD = ".method public handle_wifi(I)V\n    .locals 1\n"
+ANCHOR_LED_WIFI = "    .prologue\n    .line 141\n"              # handle_wifi(action p1): 1 = startAP, else stopAP
+LED_FIELDS = (".field WIFI_LED_DEV:Ljava/lang/String;\n", ".field final LIGHT_ON:[B\n",
+              ".method private setBrightness(Ljava/lang/String;[B)V\n")
+# (a) led 0 (Wi-Fi) with the flag: color := 1 (on); "color 0" is what turns the LED off
+LED_MODE_BLOCK = ("    if-nez p1, :nui_led\n\n" + NUI_CALL + "    move-result v0\n\n"
+                  "    if-eqz v0, :nui_led\n\n    const/4 p2, 0x1\n\n    :nui_led\n")
+# (b) the flag counts as activity (wifi == 1), so idle_count never reaches STANDBY_COUNT
+LED_POWER_BLOCK = (NUI_CALL + "    move-result v0\n\n    if-eqz v0, :nui_idle\n\n"
+                   "    const/4 p2, 0x1\n\n    :nui_idle\n")
+# (c) with the flag: no startAP()/stopAP(); a restore (action != 0) relights the Wi-Fi LED. p1 is
+# reused as the second register once the action has been read (.locals 1).
+LED_WIFI_BLOCK = (NUI_CALL + "    move-result v0\n\n    if-eqz v0, :nui_wifi\n\n"
+                  "    if-eqz p1, :nui_wifi_ret\n\n"
+                  "    iget-object v0, p0, Lcom/mifiservice/device/LedController;->WIFI_LED_DEV:Ljava/lang/String;\n\n"
+                  "    iget-object p1, p0, Lcom/mifiservice/device/LedController;->LIGHT_ON:[B\n\n"
+                  "    invoke-direct {p0, v0, p1}, Lcom/mifiservice/device/LedController;->setBrightness(Ljava/lang/String;[B)V\n\n"
+                  "    :nui_wifi_ret\n    return-void\n\n    :nui_wifi\n")
 
 RECV_BLOCK = (
     "    const-string v7, \"" + ACTION + "\"\n\n"
@@ -101,6 +129,13 @@ def need_label(text, label, where):
         raise AnchorError("%s: jump target %s is not defined exactly once" % (where, label))
 
 
+def inside(text, header, i, where):
+    """The anchor at i must lie inside the method that starts with header (which occurs once)."""
+    m = once(text, header, where)
+    if not m < i < text.index(".end method", m):
+        raise AnchorError("%s: anchor is not inside %s" % (where, header.splitlines()[0]))
+
+
 def plan(tree, version_code):
     """Compute every new file content without writing anything. Raises AnchorError."""
     files = {}
@@ -114,7 +149,7 @@ def plan(tree, version_code):
                 files[rel] = f.read()
         return files[rel]
 
-    for rel in (WAC, RAR, SVC, RRX):
+    for rel in (WAC, RAR, SVC, RRX, LED):
         if MARK in read(rel) or ACTION in read(rel):
             raise AnchorError("%s: already patched (found %s); start from a fresh apktool tree" % (rel, MARK))
 
@@ -150,6 +185,24 @@ def plan(tree, version_code):
     i = once(t, ANCHOR_RECV, RRX + " (edit 4)")
     t = t[:i] + RECV_BLOCK + "\n" + t[i:]
     files[RRX] = t
+
+    # 6: LedController (Wi-Fi LED kept lit, no standby, no vendor AP start/stop while the flag exists)
+    t = read(LED)
+    for a in LED_FIELDS:
+        once(t, a, LED + " (edit 6)")
+    i = once(t, ANCHOR_LED_MODE, LED + " (edit 6a, setMode)")
+    inside(t, ".method public setMode(III)V\n    .locals 8\n", i, LED + " (edit 6a)")
+    cut = i + len(ANCHOR_LED_MODE)
+    t = t[:cut] + LED_MODE_BLOCK + "\n" + t[cut:]
+    i = once(t, ANCHOR_LED_POWER, LED + " (edit 6b, handle_power)")
+    inside(t, ".method private handle_power(III)V\n    .locals 8\n", i, LED + " (edit 6b)")
+    cut = i + len(ANCHOR_LED_POWER)
+    t = t[:cut] + LED_POWER_BLOCK + "\n" + t[cut:]
+    i = once(t, ANCHOR_LED_WIFI, LED + " (edit 6c, handle_wifi)")
+    inside(t, ANCHOR_LED_WIFI_METHOD, i, LED + " (edit 6c, .locals 1)")
+    cut = i + len(ANCHOR_LED_WIFI)
+    t = t[:cut] + LED_WIFI_BLOCK + "\n" + t[cut:]
+    files[LED] = t
 
     # 5: versionCode (apktool.yml versionInfo; also a text manifest if --force-manifest decoded one)
     t = read("apktool.yml")

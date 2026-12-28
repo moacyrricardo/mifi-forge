@@ -355,6 +355,11 @@ await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-b
   const dp = 8900 + Math.floor(Math.random() * 100), wp = dp + 100;
   const dev = spawn('python3', [join(ROOT, 'tools', 'livereplay.py'), '--port', String(dp)], { stdio: 'ignore' });
   const srv = spawn('python3', [join(ROOT, 'tools', 'devserver.py'), '--device', `127.0.0.1:${dp}`, '--port', String(wp)], { stdio: 'ignore' });
+  // Off-device the sidecar URL is the default device address (192.168.100.1:8088). Refuse it here, so the
+  // test never reaches a real hotspot and doesn't wait 15 s on a network where that address is silent.
+  const refuse = async (d) => { if (d.method === 'Fetch.requestPaused') await send('Fetch.failRequest', { requestId: d.params.requestId, errorReason: 'ConnectionRefused' }); };
+  eventHandlers.push(refuse);
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://192.168.100.1*' }] });
   try {
     await sleep(900); await size(375, 800);
     await send('Page.navigate', { url: `http://127.0.0.1:${wp}/index.html?mock=off` }); await sleep(1200);
@@ -371,7 +376,7 @@ await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-b
     if (await js('!!document.querySelector("[data-acl]")')) throw new Error('access-control controls shown');
     await shot('live-devices-375');
     await js('location.hash="sim"'); await until(has('Absent'), 6000);
-  } finally { srv.kill(); dev.kill(); }
+  } finally { srv.kill(); dev.kill(); await send('Fetch.disable'); eventHandlers.splice(eventHandlers.indexOf(refuse), 1); }
 });
 
 /* ---------------- Wi-Fi repeater: Internet source page (spec 001 §5), mock transport ---------------- */

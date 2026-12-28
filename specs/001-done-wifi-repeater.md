@@ -1363,7 +1363,7 @@ the reset button, `install.sh`/`uninstall.sh` end to end, client browsing end to
 - "To verify while building": `xt_owner` is present, `dnsmasq` runs as UID 9999, `mangle PREROUTING` is
   usable, busybox has `flock` and `timeout`, `/data/local` is 751, and **`hostapd` accepts `ssid2=`**.
   There is no `iptables-restore`, which doesn't matter because chains are hooked in last.
-- **First join:** *Wi-Fi with 4G backup* on CamelotDevices committed in about 20 s (`result=ok`).
+- **First join:** *Wi-Fi with 4G backup* on the home network (called HomeNet here) committed in about 20 s (`result=ok`).
   - Uplink: 192.168.68.148, gateway 192.168.68.1, channel 9, −66 dBm.
   - Our `hostapd` serves the hotspot on `wlan0`, with table 100, the rules and both boundary copies in
     place.

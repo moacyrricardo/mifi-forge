@@ -2,7 +2,7 @@
 
 A drop-in replacement for the stock Jetty pages on the MF800. It uses the stock `/ajax`
 funcNo backend unchanged. It's one responsive app (phone first, also full width on a laptop),
-with light and dark themes and English/中文. There's no build step, no CDN and nothing to
+with light and dark themes in English, Português (Brasil) and 中文. There's no build step, no CDN and nothing to
 download at runtime: plain HTML, CSS and ES2017 JavaScript, about 130 KB unminified.
 
 ```
@@ -11,7 +11,7 @@ newui/
   main.html           app shell + all pages, hash-routed (#home, #devices, …) (replaces stock main.html)
   css/nui.css         the only stylesheet (+ css/content.lst copied from stock: Jetty MIME glob)
   js/nui/
-    i18n.js           t() + English→中文 dictionary; keeps the stock `language` key in sync
+    i18n.js           t() + English→pt-BR / 中文 dictionaries; keeps the stock `language` key in sync
     ui.js             DOM helpers, inline SVG icons, toasts, modals, busy overlay, polling
     api.js            /ajax transport + mock switch + access-control client (3001–3005)
     mock.js           mock backend with scenarios (fixtures)
@@ -25,6 +25,7 @@ newui/
   tools/
     devserver.py      serve newui/ locally and proxy /ajax to the hotspot (stdlib only)
     smoke.mjs         headless end-to-end test against the mock (Node ≥ 22 + Chromium)
+    i18n-check.mjs    lists t() keys a translation is missing (pt-BR must have all of them)
 ```
 
 Only `index.html`, `main.html`, `css/nui.css` and `js/nui/` are deployed. `tools/` and this
@@ -150,15 +151,28 @@ python3 tools/devserver.py --device 192.168.100.1 --port 8080
 ### Test
 
 ```sh
-node tools/smoke.mjs        # 25 flows (mock, dev-server fallback, live replay), page-error check, 320/375/1280 px screenshots → tools/.shots/
+node tools/smoke.mjs        # all flows (mock, dev-server fallback, live replay), page-error check, 320/375/1280 px screenshots → tools/.shots/
+node tools/i18n-check.mjs   # pt-BR coverage: every t() key, placeholders match (also: `zh`, `--list`, `--unused`)
 ```
 
 It covers sign-in (bad and good password), the mobile-data switch, block + undo, the lockout
 guards, disconnect, MAC validation, switching to allow list, Wi-Fi rename with read-back
 check, password validation, APN save + use, network mode, admin password change, restart
 outage/recovery, a rejected save, no SIM, no add-on, stale data, no horizontal scroll at
-320 px on every page, dark theme + 中文, and the labelled demo fallback when the dev server
-can't reach the hotspot.
+320 px on every page, dark theme + 中文, a Português (Brasil) pass (sign-in, every page, no t() key
+missing at runtime, no English labels left, pt-BR number/date formats, no horizontal scroll or cut
+tab labels at 320 px), and the labelled demo fallback when the dev server can't reach the hotspot.
+
+### Translations
+
+English strings are the keys; `js/nui/i18n.js` holds `PT` (pt-BR) and `ZH` (中文). Language codes are
+`en`, `pt-BR` and `zh` (`nui_lang` in localStorage; first visit follows `navigator.language`). The
+stock UI's own `language` key only knows `English`/`Chinese`, so Portuguese writes `English` there.
+A key can carry a context after `|` (`'Connected|network'`) where Portuguese needs another form;
+without its own entry it falls back to the plain key. Strings that reach `t()` through a table
+(not a literal) sit in objects marked `/* i18n */`, so `tools/i18n-check.mjs` finds them; values
+the sidecar sends and the UI translates are listed in that script. Numbers go through `U.num`
+(decimal comma in pt-BR) and dates through `U.locale()`.
 
 ## Deploy to the device
 

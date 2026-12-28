@@ -186,6 +186,17 @@ SMS, battery and access control. No reflashing, and nothing written to `/system`
      `/system` at boot ("new version 1 better than installed 1"). With `-r` the manifest stays binary,
      so decode it with apktool `--force-manifest` and set `versionInfo` in `apktool.yml`, or patch the
      binary manifest directly.
+  6. `LedController`, while the flag exists. On battery its 100 ms `handle_power` tick reaches the
+     5-minute standby, turns every LED off and calls `stopAP()` (`setWifiApEnabled(false)`); later
+     activity calls `startAP()`. Both would fight our `hostapd`. And the Wi-Fi LED follows Android's AP
+     events, so it went dark when we stood aside, while our hotspot ran.
+     - `setMode`: for LED 0 (Wi-Fi), colour 0 ("off") becomes 1, so the Wi-Fi LED stays lit.
+     - `handle_power`: the flag counts as activity (as a blinking Wi-Fi LED does), so standby never
+       starts.
+     - `handle_wifi`: no `startAP()`/`stopAP()`. A restore (`action` ≠ 0) only relights the Wi-Fi LED.
+
+  A re-patched app keeps versionCode 1001. `install.sh` sees the installed one as ours (an upgrade)
+  and replaces it with `pm install -r`.
 - `build.sh` runs `apktool 3.0.3` to rebuild, then `jarsigner -digestalg SHA-256 -sigalg SHA256withRSA`
   with the AOSP `platform.pk8` / `platform.x509.pem`. JDK 25 refuses SHA-1, and Android 4.4 accepts
   SHA-256 v1 signatures. Add `zipalign` if it is available.
@@ -667,7 +678,7 @@ owns the radio.
 | 5 | `insmod wlan.ko`, check `con_mode=0` | 15 s | `rmmod wlan` |
 | 6 | `iw dev wlan0 set type __ap`, then `iw dev wlan0 interface add wlan1 type __p2pcl` | 10 s | `iw dev wlan1 del`, `rmmod wlan` |
 | 7 | `wpa_supplicant -B -t -f <log> -iwlan1 -Dnl80211 -c<conf>` (`p2p_disabled=1`, **no `-d`**), wait for `COMPLETED`, read the channel | 30 s | `wpa_cli terminate` |
-| 8 | `busybox udhcpc -i wlan1 -s <script>`. The script only sets the address and writes `ip`, `router`, `subnet` and `dns`; it never touches the main table. **On a renewal that changes the lease (address, subnet, router or DNS servers), the script doesn't apply it:** it writes the lease to `run/repeater/lease.pending` and leaves the old address in place, so `wlan1` and `br0` never overlap. The renewal transaction applies it (see "LAN move"), moving the LAN first if the new subnet overlaps it | 20 s | release the lease, clear the address |
+| 8 | `busybox udhcpc -i wlan1 -s <script>`. The script only sets the address and writes `ip`, `router`, `subnet` and `dns`; it never touches the main table. **On a renewal that changes the lease (address, subnet, router or DNS servers), the script doesn't apply it:** it writes the lease to `run/repeater/lease.pending` and leaves the old address in place, so `wlan1` and `br0` never overlap. The renewal transaction applies it (see "LAN move"), moving the LAN first if the new subnet overlaps it. A `bound` while a lease is held (`udhcpc` starting over after the lease ran out) is handled the same way. An unchanged lease leaves `wlan1`'s address alone: removing it, even for a moment, makes the kernel drop every route through `wlan1`, table 100's included | 20 s | release the lease, clear the address |
 | 9 | If the upstream subnet overlaps the LAN, **move the LAN** (see "LAN move"); if no candidate is free, fail with `result=no_free_subnet` | 30 s | move the LAN back |
 | 10 | Write `/data/misc/wifi/nui-hostapd.conf` and start `/system/bin/hostapd` (see "Hotspot security"); wait for `AP-ENABLED` | 20 s | kill our `hostapd`, delete the config |
 | 11 | Routing and firewall (see "Routing"); point `dnsmasq` at the upstream DNS with `ndc tether dns set` | 10 s | remove rules, table and chains; restore the DNS servers |
@@ -792,7 +803,10 @@ Throughout, the same ports must keep answering from a hotspot client.
 `/data/local/tmp` or `/data/local/nui`**) takes the SSID, hidden flag and access-control files from the
 vendor's settings, and sets:
 
-- `channel=<upstream channel>`
+- `ssid=<name>` when the SSID is printable ASCII without leading or trailing spaces, else `ssid2=<hex>`
+- `channel=<upstream channel>`, `hw_mode=g`, `ieee80211n=1`, `wmm_enabled=1`
+- `auth_algs=1`, `max_num_sta=10` (with these and plain `ssid=`, a phone joined and browsed through the
+  repeater on the MF800; without them it couldn't use the hotspot)
 - `bridge=br0`
 - `ctrl_interface=/data/misc/wifi/nui-hostapd`
 - `wpa=2`, `wpa_key_mgmt=WPA-PSK`, `rsn_pairwise=CCMP`
@@ -1497,6 +1511,47 @@ From the review of `0a0ce25`, three findings were real and fixed:
 
 S2, S3, S4, S5 and S6 from that review, and the rest of S8, are listed under Known Gaps ("Fault windows
 accepted, not handled").
+
+### Hardware session 3 (2026-12-24/26) and the device fixes
+
+**Verified on the MF800:**
+- `install.sh`'s upgrade path ran end to end on the device for the first time: classify as upgrade,
+  hold, stop, re-patch, a checkpoint named by SHA-256, then resume. It reported the package and the
+  session separately.
+- The repeater then stayed up for more than two days on USB power with no reboot (*Wi-Fi with 4G
+  backup*).
+- **A phone browsed through the repeater** (fast.com about 1.5 Mbps, in line with this uplink), with 4G
+  idle the whole time.
+
+**Found on the device and fixed** (branch `moacyrricardo/spec-001-wifi-repeater-device-fixes`, one
+commit each, with tests):
+- **The hotspot config phones can use:** a phone couldn't use the hotspot until the config matched the
+  investigation's proven one (`ieee80211n=1`, `wmm_enabled=1`, `auth_algs=1`, `max_num_sta=10`, plain
+  `ssid=`). `write_hostapd_conf` now writes these, with plain `ssid=` when the name is printable ASCII
+  and `ssid2=<hex>` otherwise. Session 2 had only proven that `hostapd` starts, not that a phone can
+  join.
+- **Rule 90 kept the old uplink address** after the lease changed (.148 → .165), because ip rules were
+  checked by pref only. Rules are now compared by their full selector, and a stale rule at a pref is
+  replaced.
+- **Routes flushed about every 2 hours:** each time the lease expired, udhcpc rebound and the `bound`
+  branch flushed and re-added `wlan1`'s address. That dropped table 100's routes (repaired by the guard
+  within about 2 s) and skipped the renewal transaction when the address changed. While a lease is held,
+  `bound` is now handled like `renew`. Why the upstream router lets the lease expire is still to be
+  checked on the device.
+- **Vendor-app `LedController` (patch edit 6):** in repeater mode the Wi-Fi LED was dark, because the
+  vendor app sets it from Android's AP state. Worse, its 5-minute idle standby (on battery) would call
+  `setWifiApEnabled(false)` and later `(true)` underneath our `hostapd`; the earlier patch only guarded
+  the separate RefreshAlarmReceiver idle-off. While the flag exists, the Wi-Fi LED is forced on, standby
+  doesn't start, and `handle_wifi` never starts or stops the vendor AP (a restore only relights the LED).
+  The patched APK builds and decompiles to the intended logic. It has not been installed yet, so
+  Dalvik's verifier hasn't seen it; `install.sh`'s checkpoint and rollback cover a failure. Cost: while
+  repeating on battery, the LEDs never switch off by themselves.
+
+**Other observations:**
+- The signal LED shows red in repeater mode (it reflects 4G data). Making it show uplink health is
+  feasible with the same mechanism, but not done.
+- `iw station dump` doesn't list AP clients on this driver, so association can't be watched that way;
+  `dnsmasq`'s leases and conntrack can.
 
 ### Change division
 

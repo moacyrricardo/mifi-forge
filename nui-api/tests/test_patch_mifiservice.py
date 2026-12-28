@@ -87,7 +87,58 @@ RRX = """.class Lcom/mifiservice/service/MifiService$RemoteReceiver;
     return-void
 .end method
 """
+LED = """.class public Lcom/mifiservice/device/LedController;
+.super Ljava/lang/Object;
+
+.field WIFI_LED_DEV:Ljava/lang/String;
+
+.field final LIGHT_ON:[B
+
+.method private handle_power(III)V
+    .locals 8
+
+    .prologue
+    const/4 v3, 0x0
+
+    .line 155
+    const/4 v0, 0x1
+    if-eq p2, v0, :cond_1
+    return-void
+    :cond_1
+    return-void
+.end method
+
+.method private setBrightness(Ljava/lang/String;[B)V
+    .locals 0
+    return-void
+.end method
+
+.method public handle_wifi(I)V
+    .locals 1
+
+    .prologue
+    .line 141
+    const/4 v0, 0x0
+    return-void
+.end method
+
+.method public setMode(III)V
+    .locals 8
+
+    .prologue
+    const/4 v3, 0x3
+
+    .line 342
+    if-eqz p2, :cond_0
+    return-void
+    :cond_0
+    return-void
+.end method
+"""
 YML = "version: 3.0.3\napkFileName: MifiService.apk\n"
+
+
+LEDP = "smali/com/mifiservice/device/LedController.smali"
 
 
 def make_tree(root, **over):
@@ -96,6 +147,7 @@ def make_tree(root, **over):
         "smali/com/mifiservice/service/MifiService$RefreshAlarmReceiver.smali": RAR,
         "smali/com/mifiservice/service/MifiService.smali": SVC,
         "smali/com/mifiservice/service/MifiService$RemoteReceiver.smali": RRX,
+        "smali/com/mifiservice/device/LedController.smali": LED,
         "apktool.yml": YML,
     }
     files.update(over)
@@ -145,11 +197,67 @@ class PatchTests(unittest.TestCase):
         yml = read(self.root, "apktool.yml")
         self.assertIn("versionInfo:\n  versionCode: 1001", yml)
 
+    def test_led_controller_edits(self):
+        make_tree(self.root)
+        r = run(self.root)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        led = read(self.root, LEDP)
+        call = "invoke-static {}, Lcom/mifiservice/device/WifiApController;->nuiRepeaterOn()Z"
+        self.assertEqual(led.count(call), 3)
+
+        def body(header):
+            i = led.index(header)
+            return led[i:led.index(".end method", i)]
+        # 6a: setMode, before anything else: led 0 with the flag -> color 1 (on)
+        m = body(".method public setMode(III)V")
+        self.assertTrue(m.index(".line 342") < m.index("if-nez p1, :nui_led") < m.index(call)
+                        < m.index("const/4 p2, 0x1") < m.index("    :nui_led\n") < m.index("if-eqz p2, :cond_0"))
+        # 6b: handle_power: the flag is activity (wifi = 1) before the idle check
+        m = body(".method private handle_power(III)V")
+        self.assertTrue(m.index(".line 155") < m.index(call) < m.index("if-eqz v0, :nui_idle")
+                        < m.index("const/4 p2, 0x1") < m.index("    :nui_idle\n") < m.index("if-eq p2, v0, :cond_1"))
+        # 6c: handle_wifi: with the flag no vendor AP start/stop; a restore relights the Wi-Fi LED
+        m = body(".method public handle_wifi(I)V")
+        self.assertTrue(m.index(call) < m.index("if-eqz p1, :nui_wifi_ret") < m.index("->WIFI_LED_DEV:")
+                        < m.index("->LIGHT_ON:[B") < m.index("->setBrightness(Ljava/lang/String;[B)V")
+                        < m.index("    :nui_wifi_ret\n    return-void") < m.index("    :nui_wifi\n") < m.index("const/4 v0, 0x0"))
+
+    def test_led_anchor_missing_refuses_and_writes_nothing(self):
+        for old, new, what in (("    .line 342\n", "    .line 343\n", "edit 6a"),
+                               ("    .line 155\n", "    .line 156\n", "edit 6b"),
+                               ("    .line 141\n", "    .line 140\n", "edit 6c"),
+                               ("handle_wifi(I)V\n    .locals 1", "handle_wifi(I)V\n    .locals 2", "edit 6c"),
+                               (".field final LIGHT_ON:[B", ".field final LIGHT_ON2:[B", "edit 6")):
+            with tempfile.TemporaryDirectory() as root:
+                make_tree(root, **{LEDP: LED.replace(old, new)})
+                for args in ((root,), (root, "--check")):
+                    r = run(*args)
+                    self.assertEqual(r.returncode, 2, (old, args))
+                    self.assertIn(what, r.stderr)
+                self.assertNotIn("nuiRepeaterOn", read(root, LEDP))
+                self.assertNotIn("nuiRepeaterOn", read(root, "smali/com/mifiservice/device/WifiApController.smali"))
+
+    def test_led_anchor_outside_its_method_refuses(self):
+        moved = LED.replace("    const/4 v3, 0x3\n\n    .line 342\n", "").replace(
+            "    const/4 v3, 0x0\n\n    .line 155\n", "    const/4 v3, 0x3\n\n    .line 342\n    const/4 v3, 0x0\n\n    .line 155\n")
+        make_tree(self.root, **{LEDP: moved})
+        r = run(self.root, "--check")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("not inside .method public setMode", r.stderr)
+
+    def test_already_patched_led_controller_refuses(self):
+        make_tree(self.root, **{LEDP: LED.replace("    .line 141\n", "    .line 141\n    invoke-static {}, "
+                                                  "Lcom/mifiservice/device/WifiApController;->nuiRepeaterOn()Z\n")})
+        r = run(self.root, "--check")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("LedController.smali: already patched", r.stderr)
+
     def test_check_mode_writes_nothing(self):
         make_tree(self.root)
         r = run(self.root, "--check")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("nuiRepeaterOn", read(self.root, "smali/com/mifiservice/device/WifiApController.smali"))
+        self.assertNotIn("nuiRepeaterOn", read(self.root, LEDP))
 
     def test_missing_anchor_refuses_and_writes_nothing(self):
         make_tree(self.root, **{"smali/com/mifiservice/service/MifiService$RefreshAlarmReceiver.smali":

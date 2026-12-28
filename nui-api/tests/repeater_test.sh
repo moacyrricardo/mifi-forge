@@ -43,11 +43,27 @@ t_success() {
   has "$W/hostapd.conf.seen" "^wpa_psk=[0-9a-f]\{64\}$"
   has "$W/hostapd.conf.seen" "^channel=6$"
   has "$W/hostapd.conf.seen" "^bridge=br0$"
+  # the config a phone could use on the MF800 (2026-12-26): plain ssid=, 802.11n + WMM, open auth, 10 stations
+  has "$W/hostapd.conf.seen" "^ssid=MIFI-TEST$"
+  hasnt "$W/hostapd.conf.seen" "^ssid2="
+  has "$W/hostapd.conf.seen" "^ieee80211n=1$"
+  has "$W/hostapd.conf.seen" "^wmm_enabled=1$"
+  has "$W/hostapd.conf.seen" "^auth_algs=1$"
+  has "$W/hostapd.conf.seen" "^max_num_sta=10$"
   # flag is world-readable (the vendor app, uid 1000, reads it); private state is not
   eq "$(stat -c %a "$NUI/run/repeater.on")" 644 "flag mode"
   eq "$(stat -c %a "$NUI/run/repeater")" 700 "state dir mode"
   eq "$(stat -c %a "$NUI/wifi/wpa_supplicant.conf")" 600 "saved networks mode"
   hasnt "$W/calls.log" "wpa_supplicant .* -d"
+}
+
+t_hotspot_ssid_unsafe_for_a_config_line_uses_hex() {
+  # an SSID that can't sit on a config line as is (non-ASCII here, or edge spaces) keeps ssid2=<hex>
+  sed -i "s/\"WIFIssid\":\"MIFI-TEST\"/\"WIFIssid\":\"$(printf 'Caf\303\251 ')\"/" "$W/mificonfig.json"
+  connect_home
+  has "$NUI/run/repeater/result" "code=ok"
+  has "$W/hostapd.conf.seen" "^ssid2=436166c3a920$"
+  hasnt "$W/hostapd.conf.seen" "^ssid="
 }
 
 t_fail_step7_from_stock() {
@@ -849,6 +865,73 @@ t_renewal_with_new_dns_only_rebuilds_dns() {
   ok session_up
 }
 
+t_renewal_with_new_address_rebuilds_rule_90() {
+  # On the MF800 the uplink address changed (.148 -> .165) and ip rule 90 kept "from <old address>":
+  # rules were checked by pref only
+  connect_home
+  ip=192.168.1.77 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ -f "$NUI/run/repeater/lease.pending" ]
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lease_renewed"
+  has "$W/iprules" "^90:.*from 192.168.1.77 lookup 100"
+  hasnt "$W/iprules" "from 192.168.1.50"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90"
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.77/24 "wlan1 re-addressed"
+}
+
+t_stale_ip_rule_selector_is_replaced() {
+  connect_home
+  # the guard: a rule at pref 90 with another address is not "present"
+  sed -i 's/^90:.*/90:\tfrom 192.168.1.99 lookup 100/' "$W/iprules"
+  rep guard --once
+  has "$W/iprules" "^90:.*from 192.168.1.50 lookup 100"
+  hasnt "$W/iprules" "192.168.1.99"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90"
+  has "$NUI/run/repeater.log" "guard: re-added ip rule 90 (from 192.168.1.50 lookup 100)"
+  # ip's own spelling ("from all" for rules without a source) counts as present: no repair loop
+  sed -i 's/^91:.*/91:\tfrom all iif br0 lookup 100/; s/^92:.*/92:\tfrom all to 192.168.1.1 lookup 100/' "$W/iprules"
+  : > "$NUI/run/repeater.log"
+  rep guard --once
+  hasnt "$NUI/run/repeater.log" "re-added ip rule"
+  # "rules add" replaces a rule whose pref exists with another selector (a lease rewritten under it)
+  echo "192.168.1.88 24 192.168.1.0/24 192.168.1.1 192.168.1.1" > "$NUI/run/repeater/lease"
+  RULES_TIMEOUT=5 "$REAL_BB" sh "$REPEATER" __rules add session
+  has "$W/iprules" "^90:.*from 192.168.1.88 lookup 100"
+  eq "$(grep -c '^90:' "$W/iprules")" 1 "rules at pref 90 after rules add"
+}
+
+t_dhcp_rebind_with_the_same_lease_keeps_table_100() {
+  # On the MF800 the guard re-added table 100's subnet and default routes every 2 h: udhcpc started
+  # over (deconfig, then bound) with the same lease, and "bound" flushed and re-added wlan1's address,
+  # which drops every route through wlan1
+  connect_home
+  cp "$W/routes100" "$W/routes100.before"; : > "$W/calls.log"
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event deconfig
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event bound
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event renew
+  ok [ ! -f "$NUI/run/repeater/lease.pending" ]
+  hasnt "$W/calls.log" "addr flush dev wlan1$"
+  ok cmp -s "$W/routes100" "$W/routes100.before"
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.50/24 "wlan1 address"
+  : > "$NUI/run/repeater.log"
+  rep guard --once
+  hasnt "$NUI/run/repeater.log" "guard: re-added table-100 route"
+  # a lost address is put back without a flush
+  rm "$W/addr/wlan1"
+  ip=192.168.1.50 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event bound
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.50/24 "wlan1 address back"
+  # "bound" with a different lease goes through the renewal transaction, like a changed renewal
+  ip=192.168.1.66 subnet=255.255.255.0 router=192.168.1.1 dns=192.168.1.1 "$REAL_BB" sh "$REPEATER" dhcp-event bound
+  ok [ -f "$NUI/run/repeater/lease.pending" ]
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.50/24 "not applied by the event"
+  rep ensure --once; wait_idle
+  has "$NUI/run/repeater/result" "code=lease_renewed"
+  has "$W/iprules" "^90:.*from 192.168.1.66 lookup 100"
+  has "$W/routes100" "^192.168.1.0/24 dev wlan1$"
+  has "$W/routes100" "^default via 192.168.1.1 dev wlan1$"
+  eq "$(cat "$W/addr/wlan1")" 192.168.1.66/24 "wlan1 re-addressed by the renewal"
+}
+
 t_verified_recovery_keeps_unfinished_cleanup() {
   # S8: r3 dropped its todo list once stock verified, so a failed LAN move back (R2b) was never retried
   add_ap Clash clash-horse1 "192.168.100.77 255.255.255.0 192.168.100.254 192.168.100.254"
@@ -884,7 +967,7 @@ t_r3_is_bounded_by_its_budget() {
   rm "$W/ndc_hang"
 }
 
-for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
+for t in t_success t_hotspot_ssid_unsafe_for_a_config_line_uses_hex t_fail_step7_from_stock t_active_to_active_restores_prev t_step4p_gets_its_own_deadline t_crash_before_commit_rolls_back \
          t_crash_after_commit_rolls_forward t_crash_mid_rollforward_is_idempotent t_wifi_only_block_before_switching \
          t_wifi_only_refused_without_xt_owner t_failed_4g_to_wifi_only_removes_block t_failed_switch_in_wifi_only_keeps_block \
          t_guard_repairs_and_respects_want t_renewal_no_free_subnet_stops t_renewal_with_free_subnet_moves_lan \
@@ -902,7 +985,7 @@ for t in t_success t_fail_step7_from_stock t_active_to_active_restores_prev t_st
          t_supervisor_reconciles_a_dead_transaction t_supervisor_leaves_a_live_transaction_alone \
          t_join_while_a_commit_waits_is_refused t_request_refused_while_journal_is_not_empty \
          t_guard_failclose_needs_wlan1_really_down t_guard_failclose_needs_rule_89 t_guard_route_and_rule_repairs_must_verify \
-         t_renewal_with_new_dns_only_rebuilds_dns t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
+         t_renewal_with_new_dns_only_rebuilds_dns t_renewal_with_new_address_rebuilds_rule_90 t_stale_ip_rule_selector_is_replaced t_dhcp_rebind_with_the_same_lease_keeps_table_100 t_verified_recovery_keeps_unfinished_cleanup t_r3_is_bounded_by_its_budget; do
   case "$t" in *"$ONLY"*) t_run "${t#t_}" "$t" ;; esac
 done
 echo

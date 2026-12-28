@@ -268,7 +268,24 @@ chain_build() { # chain_build <table> <chain>: create, fill, hook LAST (a half-b
 }
 chain_unhook() { [ -n "$3" ] || return 0; while ipt "$1" -D "$3" -j "$2"; do :; done; }
 chain_remove() { chain_unhook "$1" "$2" "$3"; ipt "$1" -F "$2"; ipt "$1" -X "$2"; }
-iprule_ok() { "$IP" rule show 2>/dev/null | bb grep -q "^$1:"; }
+# iprule_ok <pref> [selector...]: a rule at <pref> and, when a selector is given, with exactly that
+# selector. Checking the pref alone kept "90: from <old address>" after a new lease changed the uplink
+# address (observed on the MF800, 2026-12-26: .148 -> .165). ip prints "from all" for rules without a
+# source ("91: from all iif br0 lookup 100"), and tabs: both are normalised before comparing.
+iprule_ok() {
+  _rp=$1; shift
+  "$IP" rule show 2>/dev/null | bb awk -v p="$_rp:" -v s="$*" '$1==p {
+    $1=""; l=$0; gsub(/[ \t]+/, " ", l); sub(/^ /, "", l); sub(/ $/, "", l); sub(/^from all /, "", l)
+    if (s == "" || l == s || index(l, s " ") == 1) f=1 } END{exit !f}'
+}
+# iprule_set <pref> <selector...>: make the rule at <pref> exactly this one (any other rule at that pref,
+# e.g. one with a stale address, is deleted first)
+iprule_set() {
+  iprule_ok "$@" && return 0
+  _rp=$1; shift
+  while "$IP" rule del pref "$_rp" 2>/dev/null; do :; done
+  "$IP" rule add "$@" pref "$_rp" 2>/dev/null
+}
 # ip prints "unreachable default  metric 1000" with two spaces: compare with runs of spaces squeezed
 route_ok() { "$IP" route show table 100 2>/dev/null | bb tr -s ' ' | bb grep -qF "$(echo "$*" | bb awk '{print $1, $2, $3}')"; }
 
@@ -280,8 +297,7 @@ rules_cs_body() {
     add)
       bb grep -v "^$g " "$WANT" > "$WANT.tmp"; group_lines "$g" >> "$WANT.tmp"; bb chmod 600 "$WANT.tmp"; bb mv -f "$WANT.tmp" "$WANT"
       bb awk -v g="$g" '$1==g && $2=="chain" {print $3, $4}' "$WANT" | while read -r t c; do chain_ok "$t" "$c" || chain_build "$t" "$c"; done
-      bb awk -v g="$g" '$1==g && $2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" || "$IP" rule add $sel pref "$pref" 2>/dev/null; done
+      bb awk -v g="$g" '$1==g && $2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do iprule_set "$pref" $sel; done
       bb awk -v g="$g" '$1==g && $2=="route" {print}' "$WANT" | while read -r _ _ spec; do "$IP" route replace $spec table 100 2>/dev/null; done ;;
     del)
       bb grep "^$g " "$WANT" > "$RUN/.old.$$"
@@ -306,10 +322,10 @@ rules_cs_body() {
       # ip rules and table-100 routes: a repair is logged (and the pass counts as complete) only once
       # it verifies (S5)
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
-        iprule_ok "$pref" && continue
-        "$IP" rule add $sel pref "$pref" 2>/dev/null
-        if iprule_ok "$pref"; then
-          log "guard: re-added ip rule $pref"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
+        iprule_ok "$pref" $sel && continue
+        iprule_set "$pref" $sel
+        if iprule_ok "$pref" $sel; then
+          log "guard: re-added ip rule $pref ($sel)"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
         else log "guard: re-adding ip rule $pref did not verify"; : > "$RUN/.gbad.$$"; fi
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
@@ -434,7 +450,14 @@ write_hostapd_conf() {
   psk=$(jsonv WIFIpassword | "$WPA_PASSPHRASE" "$ssid" 2>/dev/null | bb sed -n 's/^[[:space:]]*psk=\([0-9a-f]\{64\}\)$/\1/p')
   [ -n "$ssid" ] && [ -n "$psk" ] && [ -n "$ch" ] || return 1
   f="$WIFIDIR/nui-hostapd.conf"
-  { printf 'interface=wlan0\ndriver=nl80211\nctrl_interface=%s/nui-hostapd\nssid2=%s\nhw_mode=g\nchannel=%s\n' "$WIFIDIR" "$(hexof "$ssid")" "$ch"
+  # Plain ssid= is what phones were proven to use on the MF800 (2026-12-26); ssid2=<hex> only for an
+  # SSID that can't sit on a config line as is (non-printable or non-ASCII bytes, edge spaces).
+  sl="ssid=$ssid"
+  { [ -n "$(printf '%s' "$ssid" | bb tr -d ' -~')" ] || case "$ssid" in " "*|*" ") true ;; *) false ;; esac; } && sl="ssid2=$(hexof "$ssid")"
+  # 802.11n + WMM, open-system auth and a station limit: without them the hotspot came up but a phone
+  # couldn't use it; with them it joined and browsed (observed on the MF800, 2026-12-26).
+  { printf 'interface=wlan0\ndriver=nl80211\nctrl_interface=%s/nui-hostapd\n%s\nhw_mode=g\nchannel=%s\n' "$WIFIDIR" "$sl" "$ch"
+    printf 'ieee80211n=1\nwmm_enabled=1\nauth_algs=1\nmax_num_sta=10\n'
     printf 'bridge=br0\nignore_broadcast_ssid=%s\nwpa=2\nwpa_key_mgmt=WPA-PSK\nrsn_pairwise=CCMP\nwpa_psk=%s\n' "$hid" "$psk"; } > "$f.tmp" || return 1
   # SELinux keeps hostapd out of /data/local: the config lives in /data/misc/wifi, system:wifi 660.
   bb chown 1000:1010 "$f.tmp" 2>/dev/null; bb chmod 660 "$f.tmp"; bb mv -f "$f.tmp" "$f"
@@ -971,7 +994,7 @@ ladder() { # one recovery ladder; 0 = uplink back
     log "watchdog: upstream moved to channel $(rd "$ST/channel"): restarting our hostapd"
     stop_our_hostapd; bb timeout "$DL_10" $SH_CMD "$SELF" __step 10 8>&- 9>&- || return 1
   fi
-  # Refresh routing from the new lease (rule 90 is keyed by pref: rebuild, don't just top up) and DNS.
+  # Refresh routing from the new lease (rebuilt, so rules for old DNS servers go too) and DNS.
   rules del session; rules add session
   set -- $(rd "$ST/lease"); shift 4
   [ $# -gt 0 ] && { wr "$ST/dns.cur" "$*"; "$NDC" tether dns set "$@" >/dev/null 2>&1; }
@@ -1049,14 +1072,25 @@ dhcp_event() {
     bound|renew)
       len=$(mask2len "${subnet:-255.255.255.0}"); net=$(net_of "$ip" "$len")
       line="$ip $len $net/$len ${router%% *} $dns"
-      if [ "$1" = renew ] && [ -s "$ST/lease" ]; then
-        [ "$(rd "$ST/lease")" = "$line" ] && return 0
+      # While a session holds a lease, "bound" is not only the first lease: when a renewal goes
+      # unanswered the lease runs out and udhcpc starts over (deconfig, then bound). Re-applying wlan1's
+      # address then removed its only IPv4 address for a moment, and the kernel drops every route
+      # through wlan1 with it, table 100's included (the guard re-added them within 2 s, every 2 h on
+      # the MF800, 2026-12-26), and a new address was applied without the renewal transaction, so
+      # rule 90 kept the old one. Both events are handled alike now.
+      if [ -s "$ST/lease" ]; then
+        if [ "$(rd "$ST/lease")" = "$line" ]; then
+          # unchanged: wlan1 keeps its address (and so its routes); only a missing one is added back
+          "$IP" -4 addr show dev wlan1 2>/dev/null | bb grep -q "inet $ip/$len " || "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
+          return 0
+        fi
         # Changed lease (address, subnet, router OR the DNS servers): never apply it here. If it overlaps
         # the LAN, wlan1 and br0 would overlap; either way the renewal transaction (ensure) applies it and
         # rebuilds table 100, its pref-92+ "to <dns>" rules and dnsmasq's upstreams (S6: a DNS-only
         # change used to rewrite the lease here and leave all three on the old servers).
-        wr "$ST/lease.pending" "$line"; log "dhcp: renewed lease changed, left for the renewal transaction"; return 0
+        wr "$ST/lease.pending" "$line"; log "dhcp: $1: lease changed, left for the renewal transaction"; return 0
       fi
+      log "dhcp: $1: first lease on wlan1"
       "$IP" -4 addr flush dev wlan1 2>/dev/null; "$IP" addr add "$ip/$len" dev wlan1 2>/dev/null
       wr "$ST/lease" "$line" ;;
     deconfig) [ -s "$ST/lease" ] || "$IP" -4 addr flush dev wlan1 2>/dev/null ;;

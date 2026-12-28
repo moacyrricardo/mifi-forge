@@ -6,8 +6,13 @@ phones, and it adds what the stock panel lacks: managing connected devices, SMS,
 page. New in v0.2.0: a **Wi-Fi repeater**, so the hotspot can share an existing Wi-Fi network instead
 of (or as well as) 4G. **Nothing is flashed, and one command undoes it.**
 
-**Site:** [moacyrricardo.github.io/mifi-forge](https://moacyrricardo.github.io/mifi-forge/) ·
+**Site:** [moacyrricardo.github.io/mifi-forge](https://moacyrricardo.github.io/mifi-forge/)
+([Português (Brasil)](https://moacyrricardo.github.io/mifi-forge/pt-br/) ·
+[中文](https://moacyrricardo.github.io/mifi-forge/zh/)) ·
 **Repeater guide:** [`docs/repeater.md`](docs/repeater.md)
+
+The UI is available in **English**, **Português (Brasil)** and **中文**: it follows the browser's
+language, and the EN · PT · 中文 switch in the header (or under *More* on a phone) changes it.
 
 <p align="center">
   <img src="docs/media/before-after.gif" width="640"
@@ -25,7 +30,7 @@ of (or as well as) 4G. **Nothing is flashed, and one command undoes it.**
 
 | | Stock firmware | mifi-forge |
 |---|---|---|
-| **Layout** | Desktop page, unreadable on a phone | Phone-first with a bottom tab bar; sidebar on desktop. Light/dark, English/中文 |
+| **Layout** | Desktop page, unreadable on a phone | Phone-first with a bottom tab bar; sidebar on desktop. Light/dark, English / Português (Brasil) / 中文 |
 | **Overview** | Basic status | Signal, carrier, data used, mobile-data switch, Wi-Fi, warnings (e.g. default admin password) |
 | **Connected devices** | Read-only list | Live list (Wi-Fi/USB), nicknames, DNS, **disconnect, block, allow list** |
 | **Messages** | None | **SMS inbox** with conversations and unread badge, **send and reply**, delete |

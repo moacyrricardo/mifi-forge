@@ -268,7 +268,7 @@ await step('pt-BR: every page renders in Portuguese, no t() key missing', async 
   await ptTrap(); await js('NUI.pollRepeater()');
   await until('!!document.querySelector(\'#side [data-r="uplink"]\')', 6000, 'uplink nav');
   const pages = { home: 'Dados móveis', wifi: 'Nome da rede', devices: 'Quem pode entrar', uplink: 'Origem da internet',
-    battery: 'Carga, consumo', sms: 'Mensagens', mobile: 'Modo de rede', sim: 'Chip físico', device: 'Restaurar padrão de fábrica',
+    battery: 'Carga, consumo', sms: 'Mensagens', mobile: 'Modo de rede', sim: 'Chip físico', device: 'Restaurar configurações de fábrica',
     password: 'Senha atual', help: 'Soluções comuns' };
   await size(1280, 900);
   for (const [p, want] of Object.entries(pages)) {

@@ -93,7 +93,7 @@
     $('#tabbar').innerHTML = tb;
     $('#moreBtn').onclick = openSheet;
     var lang = W.NUI_I18N.lang;
-    $('#langSeg').innerHTML = '<button type="button" data-l="en" class="' + (lang === 'en' ? 'on' : '') + '">EN</button><button type="button" data-l="zh" class="' + (lang === 'zh' ? 'on' : '') + '">中文</button>';
+    $('#langSeg').innerHTML = U.langButtons(lang);
     U.$$('[data-l]', $('#langSeg')).forEach(function (b) { b.onclick = function () { setLang(b.getAttribute('data-l')); }; });
     var th = U.theme.get();
     $('#themeBtn').innerHTML = U.icon(U.theme.isDark() ? 'moon' : 'sun');
@@ -126,7 +126,7 @@
       h += '<a class="nav-item" href="#' + r.id + '" data-close>' + U.icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
     });
     var lang = W.NUI_I18N.lang;
-    h += '<div class="row" style="padding:10px 10px 4px;justify-content:space-between"><span class="muted">' + esc(t('Language')) + '</span><div class="seg"><button type="button" data-l="en" class="' + (lang === 'en' ? 'on' : '') + '">EN</button><button type="button" data-l="zh" class="' + (lang === 'zh' ? 'on' : '') + '">中文</button></div></div>';
+    h += '<div class="row" style="padding:10px 10px 4px;justify-content:space-between"><span class="muted">' + esc(t('Language')) + '</span><div class="seg">' + U.langButtons(lang) + '</div></div>';
     var th = U.theme.get();
     h += '<div class="row" style="padding:6px 10px;justify-content:space-between"><span class="muted">' + esc(t('Theme')) + '</span><div class="seg">' +
       ['auto', 'light', 'dark'].map(function (x) { return '<button type="button" data-th="' + x + '" class="' + (th === x ? 'on' : '') + '">' + esc(t(x === 'auto' ? 'Auto' : x === 'light' ? 'Light' : 'Dark')) + '</button>'; }).join('') + '</div></div>';

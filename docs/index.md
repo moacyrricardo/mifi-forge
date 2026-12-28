@@ -1,8 +1,10 @@
 <!--
   Canonical text of the public site (GitHub Pages, served from main /docs). docs/index.html lays this
   text out in mifi-forge's own design system (tokens and components from newui/css/nui.css); edit
-  both together, in place. Images live in docs/assets/ and are mock-data screenshots only
-  (newui/tools/.shots, the "?mock" demo backend): never a screenshot of a real device.
+  both together, in place. Translations: docs/pt-br/ and docs/zh/ (index.md + index.html each), kept in
+  step with this page; the three pages share assets/site.css and assets/site.js. Images live in
+  docs/assets/ and are mock-data screenshots only (newui/tools/.shots, the "?mock" demo backend; -pt and
+  -zh suffixes for the translated pages): never a screenshot of a real device.
 -->
 
 # mifi-forge
@@ -13,6 +15,8 @@ A phone-first web UI, SMS, an exact battery page, access control for connected d
 v0.2.0, a Wi-Fi repeater. Nothing is flashed, and one command undoes it.
 
 Badges: Stock Android 4.4 firmware, nothing flashed · MF800 / MSM8916 · New: Wi-Fi repeater · GPL-3.0
+
+Languages: **English** · [Português (Brasil)](pt-br/index.html) · [中文](zh/index.html)
 
 ## Install
 
@@ -34,7 +38,7 @@ Hero image (mock data, assets/uplink-connected-crop.png): the Internet source pa
 *What the stock panel lacks, on the firmware you already have.*
 
 - **A UI built for phones** — bottom tab bar on a phone, sidebar on a laptop. Light and dark,
-  English and 中文. Wi-Fi saves are confirmed by reading them back.
+  English, Português (Brasil) and 中文. Wi-Fi saves are confirmed by reading them back.
 - **Connected devices** — live list, nicknames, disconnect, block, and an allow list. The device
   you're using can't lock itself out.
 - **SMS** — inbox with conversations and an unread badge; send and reply, confirmed against the

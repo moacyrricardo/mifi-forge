@@ -39,7 +39,7 @@
     }).then(function () {
       location.href = 'main.html';
     }, function (e) {
-      showErr(e.transport ? t('Hotspot not responding') : (e.message || 'Login failed'));
+      showErr(e.transport ? t('Hotspot not responding') : (e.message || t('Login failed')));
       btn.disabled = false; btn.textContent = t('Sign in');
     });
   }

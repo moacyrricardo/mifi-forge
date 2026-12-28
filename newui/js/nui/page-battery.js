@@ -98,10 +98,10 @@
           (e.eta ? '<p class="muted small">' + esc(t('Estimated from the last 30 minutes of power use and the {m} mAh battery rating.', { m: b.design_mah })) + '</p>' : '') +
         '</section>' +
         '<section class="card c6"><h2>' + U.icon('battery') + esc(t('Power')) + '</h2><dl class="kv">' +
-          row(cur < 0 ? t('Charging current') : t('Power draw'), Math.abs(cur).toFixed(0) + ' mA · ' + watts.toFixed(2) + ' W') +
-          row(t('Average (30 min)'), avg == null ? null : (avg < 0 ? t('charging {n} mA', { n: (-avg).toFixed(0) }) : t('using {n} mA', { n: avg.toFixed(0) }))) +
-          row(t('Voltage'), (b.voltage_mv / 1000).toFixed(2) + ' V') +
-          row(t('Temperature'), (+b.temp_c).toFixed(1) + ' °C') +
+          row(cur < 0 ? t('Charging current') : t('Power draw'), U.num(Math.abs(cur), 0) + ' mA · ' + U.num(watts, 2) + ' W') +
+          row(t('Average (30 min)'), avg == null ? null : (avg < 0 ? t('charging {n} mA', { n: U.num(-avg, 0) }) : t('using {n} mA', { n: U.num(avg, 0) }))) +
+          row(t('Voltage'), U.num(b.voltage_mv / 1000, 2) + ' V') +
+          row(t('Temperature'), U.num(b.temp_c, 1) + ' °C') +
           row(t('Health'), b.health ? t(b.health) : null) +
           row(t('Power source'), +b.usb ? t('USB') : t('Battery')) +
           row(t('Battery rating'), b.design_mah ? b.design_mah + ' mAh' : null) +

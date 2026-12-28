@@ -5,7 +5,7 @@
   'use strict';
   var U = W.NUI.ui, API = W.NUI_API, NUI = W.NUI, esc = U.esc, $ = U.$;
   // encryp_type values used by the stock form.
-  var SEC = [
+  var SEC = /* i18n */ [
     { v: 4, name: 'WPA2 · AES', sub: 'Works with all modern devices.', tag: ['Recommended', ''] },
     { v: 3, name: 'WPA2 · TKIP', sub: 'Only if a device can\'t join with AES.', tag: ['Legacy', 'w'] },
     { v: 2, name: 'WPA · AES', sub: 'For very old devices.', tag: ['Legacy', 'w'] },

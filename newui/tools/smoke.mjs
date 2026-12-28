@@ -4,7 +4,7 @@
 //
 //   node tools/smoke.mjs                 # runs all flows, writes screenshots to tools/.shots/
 //   CHROME=/usr/bin/chromium node tools/smoke.mjs
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, resolve } from 'node:path';
@@ -83,6 +83,13 @@ async function login(scn) {
 
 await connect();
 console.log('desktop 1280 / phone 375 / small 320, mock transport');
+
+await step('i18n: pt-BR and 中文 have every t() key (tools/i18n-check.mjs)', async () => {
+  for (const l of ['pt-BR', 'zh']) {
+    const r = spawnSync(process.execPath, [join(ROOT, 'tools', 'i18n-check.mjs'), l], { encoding: 'utf8' });
+    if (r.status !== 0) throw new Error(r.stdout.trim().split('\n').slice(0, 6).join(' / '));
+  }
+});
 
 await step('login rejects a wrong password', async () => {
   await size(375, 800);
@@ -217,6 +224,94 @@ await step('dark theme + 中文 render', async () => {
   await shot('home-dark-zh-1280');
 });
 
+/* ---------------- Português (Brasil) ---------------- */
+// English labels that must not show on a pt-BR page (the DEMO bar is developer text, left out).
+const EN_LEAKS = ['Overview', 'Connected devices', 'Mobile network', 'Sign out', 'Mobile data', 'Save', 'Cancel', 'Block list',
+  'Allow list', 'Internet source', 'Battery', 'Messages', 'Updated', 'Wi-Fi network', 'Network name', 'Security', 'Password',
+  'Connected', 'Devices', 'Received', 'Sent', 'Charging', 'Details', 'Manage', 'Edit', 'Scan', 'Nearby', 'Help', 'System', 'More'];
+const ptText = () => js('(function(){var b=document.body.cloneNode(true);b.querySelectorAll(".demo-bar,script").forEach(function(e){e.remove()});return b.innerText})()');
+async function ptLeaks(page) {
+  const txt = await ptText();
+  const leaks = EN_LEAKS.filter((w) => new RegExp('(^|[^\\p{L}])' + w + '([^\\p{L}]|$)', 'u').test(txt));
+  if (leaks.length) throw new Error(page + ': English left: ' + leaks.join(', '));
+}
+// Wrap t() so every key a rendered page asks for, and pt-BR lacks, is recorded.
+const ptTrap = () => js(`(function(){if(window.__miss)return true;var o=window.t,T=NUI_I18N.tables['pt-BR'];window.__miss={};
+  window.t=function(s,v){if(!(s in T))window.__miss[s]=1;return o(s,v)};return true})()`);
+await step('pt-BR: sign-in page, language switch keeps the stock UI key on English', async () => {
+  await size(375, 800);
+  await go('index.html?mock=normal');
+  await js('sessionStorage.clear();localStorage.clear();true');
+  await go('index.html?mock=normal');
+  await click('[data-l="pt-BR"]');
+  await until(has('Entre no seu roteador') + '&&' + has('Usuário'), 3000, 'PT sign-in text');
+  const st = await js('[localStorage.getItem("nui_lang"),localStorage.getItem("language"),document.documentElement.lang,document.querySelector("[data-l=\\"pt-BR\\"]").classList.contains("on")].join()');
+  if (st !== 'pt-BR,English,pt-BR,true') throw new Error('lang state ' + st);
+  await shot('pt-login-375');
+  await js('localStorage.removeItem("nui_lang");localStorage.setItem("language","English");true');
+});
+await step('pt-BR: navigator.language pt-* picks Portuguese', async () => {
+  const ua = (await send('Browser.getVersion')).result.userAgent;
+  try {
+    await send('Emulation.setUserAgentOverride', { userAgent: ua, acceptLanguage: 'pt-BR' });
+    await js('localStorage.clear();true'); await go('index.html?mock=normal');
+    const l = await js('navigator.language + "|" + NUI_I18N.lang');
+    if (!/^pt.*\|pt-BR$/.test(l)) throw new Error('navigator ' + l);
+  } finally {
+    await send('Emulation.setUserAgentOverride', { userAgent: ua, acceptLanguage: 'en-US' });
+  }
+});
+await step('pt-BR: every page renders in Portuguese, no t() key missing', async () => {
+  await login('normal');
+  await js('localStorage.setItem("nui_lang","pt-BR");location.reload();true'); await sleep(1500);
+  await until(has('Visão geral'), 6000, 'PT overview');
+  await ptTrap(); await js('NUI.pollRepeater()');
+  await until('!!document.querySelector(\'#side [data-r="uplink"]\')', 6000, 'uplink nav');
+  const pages = { home: 'Dados móveis', wifi: 'Nome da rede', devices: 'Quem pode entrar', uplink: 'Origem da internet',
+    battery: 'Carga, consumo', sms: 'Mensagens', mobile: 'Modo de rede', sim: 'Chip físico', device: 'Restaurar configurações de fábrica',
+    password: 'Senha atual', help: 'Soluções comuns' };
+  await size(1280, 900);
+  for (const [p, want] of Object.entries(pages)) {
+    await js(`location.hash="${p}"`); await until(has(want), 6000, p + ': ' + want);
+    await sleep(p === 'battery' || p === 'uplink' ? 900 : 400);
+    await ptLeaks(p);
+  }
+  await js('location.hash="uplink"'); await sleep(300); await click('#scanBtn'); await until(has('Redes por perto'), 8000, 'PT scan list');
+  await ptLeaks('uplink scan'); await shot('pt-uplink-scan-1280');
+  if (!(await js(has('Não compatível: 5 GHz')))) throw new Error('scan reason not translated');
+  const miss = await js('Object.keys(window.__miss)');
+  if (miss.length) throw new Error('t() keys missing in pt-BR: ' + miss.join(' | '));
+});
+await step('pt-BR: numbers and dates use pt-BR formatting', async () => {
+  const r = await js(`[NUI.ui.num(3.8,2), NUI.ui.fmtKB(1536), NUI.ui.when(Date.now()-120000), NUI.ui.ago(Date.now()-600000),
+    NUI.ui.when(new Date(2020,0,5).getTime())].join('|')`);
+  if (r !== '3,80|1,5 MB|há 2 min|Atualizado há 10 min|5 de jan. de 2020') throw new Error(r);
+  await js('location.hash="battery"'); await until(has('Tensão'), 6000);
+  if (!(await js('/\\d,\\d\\d V/.test(document.body.innerText)'))) throw new Error('voltage without decimal comma');
+});
+await step('pt-BR: no horizontal scroll at 320px, More sheet and tab bar fit', async () => {
+  await size(320, 700);
+  const bad = [];
+  for (const p of ['home', 'devices', 'mobile', 'wifi', 'uplink', 'sim', 'sms', 'battery', 'device', 'password', 'help']) {
+    await js(`location.hash="${p}"`); await sleep(1200);
+    const w = await js('document.documentElement.scrollWidth');
+    if (w > 320) bad.push(p + '=' + w);
+    const cut = await js(`[].filter.call(document.querySelectorAll('#tabbar button span'),function(s){return s.scrollWidth>s.clientWidth+1}).map(function(s){return s.textContent}).join()`);
+    if (cut) bad.push(p + ': tab label cut: ' + cut);
+    await shot('p320-pt-' + p);
+  }
+  await click('#moreBtn'); await sleep(400);
+  const sheet = await js(`(function(){var s=document.querySelector('.sheet'),seg=s.querySelectorAll('.seg');var r=s.getBoundingClientRect();
+    return [document.documentElement.scrollWidth, [].map.call(seg,function(x){return Math.round(x.getBoundingClientRect().right)}).join('/'), Math.round(r.right),
+      s.querySelectorAll('[data-l]').length].join(',')})()`);
+  const [sw, segR, sheetR, nl] = sheet.split(',');
+  if (+sw > 320 || segR.split('/').some((x) => +x > +sheetR) || +nl !== 3) bad.push('sheet ' + sheet);
+  await shot('p320-pt-more');
+  await js('document.querySelector("#sheetRoot").innerHTML="";true');
+  if (bad.length) throw new Error('overflow: ' + bad.join(', '));
+  await size(1280, 900);
+});
+
 await step('review fix: hostile MAC/name from 1011 cannot inject markup', async () => {
   await login('normal');
   await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));
@@ -260,6 +355,11 @@ await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-b
   const dp = 8900 + Math.floor(Math.random() * 100), wp = dp + 100;
   const dev = spawn('python3', [join(ROOT, 'tools', 'livereplay.py'), '--port', String(dp)], { stdio: 'ignore' });
   const srv = spawn('python3', [join(ROOT, 'tools', 'devserver.py'), '--device', `127.0.0.1:${dp}`, '--port', String(wp)], { stdio: 'ignore' });
+  // Off-device the sidecar URL is the default device address (192.168.100.1:8088). Refuse it here, so the
+  // test never reaches a real hotspot and doesn't wait 15 s on a network where that address is silent.
+  const refuse = async (d) => { if (d.method === 'Fetch.requestPaused') await send('Fetch.failRequest', { requestId: d.params.requestId, errorReason: 'ConnectionRefused' }); };
+  eventHandlers.push(refuse);
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://192.168.100.1*' }] });
   try {
     await sleep(900); await size(375, 800);
     await send('Page.navigate', { url: `http://127.0.0.1:${wp}/index.html?mock=off` }); await sleep(1200);
@@ -276,7 +376,7 @@ await step('live replay (real XHR path, captured MF800 replies): no SIM, empty-b
     if (await js('!!document.querySelector("[data-acl]")')) throw new Error('access-control controls shown');
     await shot('live-devices-375');
     await js('location.hash="sim"'); await until(has('Absent'), 6000);
-  } finally { srv.kill(); dev.kill(); }
+  } finally { srv.kill(); dev.kill(); await send('Fetch.disable'); eventHandlers.splice(eventHandlers.indexOf(refuse), 1); }
 });
 
 /* ---------------- Wi-Fi repeater: Internet source page (spec 001 §5), mock transport ---------------- */

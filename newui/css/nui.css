@@ -241,7 +241,8 @@ svg.i{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke
   .two{grid-template-columns:1fr}
   .tabbar{display:flex;position:fixed;bottom:0;left:0;right:0;z-index:30;background:var(--card);border-top:1px solid var(--line);padding:4px 2px calc(4px + env(safe-area-inset-bottom))}
   .tabbar button{flex:1;min-width:0;border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;font-size:11px;color:var(--ink-3);padding:6px 0;min-height:52px;cursor:pointer}
-  .tabbar button span{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  /* a label may spill a few px into the neighbours' padding ("Dispositivos" in bold at 320px) before it ellipsizes */
+  .tabbar button span{max-width:calc(100% + 12px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .tabbar button.on{color:var(--brand);font-weight:650}
   .page-h h1{font-size:20px}
   .toasts{left:16px;right:16px;top:auto;bottom:calc(84px + env(safe-area-inset-bottom))}

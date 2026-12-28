@@ -7,7 +7,7 @@
   'use strict';
   var U = W.NUI.ui, API = W.NUI_API, NUI = W.NUI, esc = U.esc, $ = U.$, $$ = U.$$;
 
-  var MODE = {
+  var MODE = /* i18n */ {
     '4g': ['4G only', 'Use the SIM\'s mobile data. The hotspot picks its own Wi-Fi channel.'],
     wifi_backup: ['Wi-Fi, 4G backup', 'Use Wi-Fi while it\'s in range. Switch to 4G automatically if it drops.'],
     wifi: ['Wi-Fi only', 'Use another Wi-Fi network. Mobile data is never used, even if that network drops.']
@@ -20,7 +20,7 @@
     var o = {}; String(s || '').split(/\s+/).forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = kv.slice(i + 1); });
     return o;
   }
-  var WHY = {
+  var WHY = /* i18n */ {
     wrong_password: 'Wrong password: the network rejected it.',
     hotspot_security_unsupported: 'Your hotspot must use WPA2-AES security to share a Wi-Fi uplink. Change it on the Wi-Fi network page first.',
     no_free_subnet: 'This network uses every address range the hotspot can move to, so it can\'t be shared.',
@@ -35,9 +35,9 @@
     reset: 'The reset button returned the hotspot to its stock settings.'
   };
   function explain(r) {
-    var w = WHY[r.code] || t('Switch failed ({c}).', { c: r.code || '?' });
+    var w = WHY[r.code] ? t(WHY[r.code]) : t('Switch failed ({c}).', { c: r.code || '?' });
     var how = r.restored === 'prev' ? t('The previous Wi-Fi network was restored.') : r.restored === 'stock' ? t('The hotspot is back on its own internet source.') : '';
-    return t(w) + (how ? ' ' + how : '');
+    return w + (how ? ' ' + how : '');
   }
   function errText(e) {
     if (e && e.reply && e.reply.busy_upgrade) return t('An update is being installed. Try again when it finishes.');
@@ -98,9 +98,9 @@
         U.icon('restart') + esc(scan ? t('Scan again') : t('Scan')) + '</button></h2>';
       if (st.network) {
         var used = active === 'wifi';
-        var chip = used ? ['', t('Connected')] : mode === '4g' ? ['n', t('Saved, not in use')] : ['w', t('Not connected')];
+        var chip = used ? ['', t('Connected|network')] : mode === '4g' ? ['n', t('Saved, not in use')] : ['w', t('Not connected|network')];
         h += '<div class="li" style="border-top:0;padding-top:0"><div class="av ' + (used ? 'ok' : '') + '">' + U.icon(used || mode === '4g' ? 'wifi' : 'wifioff') + '</div><div class="grow"><div class="nm">' +
-          esc(st.network) + ' <span class="chip ' + chip[0] + '">' + esc(chip[1]) + '</span></div><div class="sub">2.4 GHz' + (st.up_channel ? ' · ' + esc(t('Channel {c}', { c: st.up_channel })) : '') + '</div></div></div>';
+          esc(st.network) + ' <span class="chip ' + chip[0] + '">' + esc(chip[1]) + '</span></div><div class="sub">' + esc(t('2.4 GHz')) + (st.up_channel ? ' · ' + esc(t('Channel {c}', { c: st.up_channel })) : '') + '</div></div></div>';
         if (used) {
           var weak = st.up_signal != null && st.up_signal < WEAK_DBM;
           h += '<div class="sig-big' + (weak ? ' weak' : '') + '" id="upSignal">' + U.bars(bars(st.up_signal), 5) + '<b>' + esc(st.up_signal != null ? st.up_signal + ' dBm' : '—') + '</b><span class="muted">' + esc(t('Uplink signal')) + '</span></div>' +
@@ -121,7 +121,7 @@
           scan.networks.forEach(function (n, i) {
             var cur = st.network === n.ssid, off = !n.supported;
             h += '<div class="li net' + (off ? ' off' : '') + (cur ? ' cur' : '') + '" data-net="' + i + '" role="button" tabindex="' + (off ? -1 : 0) + '"><div class="av">' + U.icon(n.security === 'open' ? 'wifi' : 'lock') + '</div>' +
-              '<div class="grow"><div class="nm">' + esc(n.ssid) + (cur ? ' <span class="chip">' + esc(active === 'wifi' ? t('Connected') : t('Saved')) + '</span>' : '') +
+              '<div class="grow"><div class="nm">' + esc(n.ssid) + (cur ? ' <span class="chip">' + esc(active === 'wifi' ? t('Connected|network') : t('Saved|network')) + '</span>' : '') +
               (n.security === 'open' ? ' <span class="chip w">' + esc(t('Open')) + '</span>' : '') + '</div><div class="sub">' +
               esc(off ? t('Not supported: {r}', { r: t(n.reason) }) : (n.security.toUpperCase() + ' · ' + t('Channel {c}', { c: n.channel }) + ' · ' + n.signal + ' dBm')) + '</div></div><div class="sig">' + U.bars(bars(n.signal), 5) + '</div></div>';
           });

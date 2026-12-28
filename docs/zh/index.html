@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mifi-forge：为 MSM8916 4G MiFi 随身热点打造更好的网页界面和 Wi-Fi 中继</title>
+<meta name="description" content="为 MF800 系列 MSM8916 4G MiFi 随身热点提供手机优先的网页界面、短信、电池、访问控制和 Wi-Fi 中继，运行在原厂 Android 4.4 固件上。无需刷机，一条命令即可撤销。">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="alternate" hreflang="en" href="https://moacyrricardo.github.io/mifi-forge/">
+<link rel="alternate" hreflang="pt-BR" href="https://moacyrricardo.github.io/mifi-forge/pt-br/">
+<link rel="alternate" hreflang="zh-CN" href="https://moacyrricardo.github.io/mifi-forge/zh/">
+<link rel="alternate" hreflang="x-default" href="https://moacyrricardo.github.io/mifi-forge/">
+<!-- 简体中文. Text: docs/zh/index.md, a translation of docs/index.md (the canonical English text);
+     edit both together, in step with ../index.html. Look: mifi-forge's own design system; tokens and components
+     copied from newui/css/nui.css into assets/site.css, shared by the three pages with assets/site.js.
+     System fonts, no external requests. Images are mock-data screenshots only. -->
+<link rel="stylesheet" href="../assets/site.css">
+</head>
+<body id="top">
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0" aria-hidden="true">
+  <!-- icon paths copied from newui/js/nui/ui.js -->
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-signal" viewBox="0 0 24 24"><path d="M4 20v-3M9 20v-7M14 20v-11M19 20V4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></symbol>
+  <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2" y="4" width="14" height="10" rx="1.5"/><path d="M6 18h6"/><rect x="17" y="8" width="5" height="12" rx="1"/></symbol>
+  <symbol id="i-chip" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/></symbol>
+  <symbol id="i-battery" viewBox="0 0 24 24"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/></symbol>
+  <symbol id="i-restart" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.01"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v16M5 13l7 7 7-7"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+</svg>
+
+<header class="top" id="nav"><div class="wrap">
+  <a class="wordmark" href="#top"><img src="../assets/favicon.svg" alt=""><span>mifi-<b>forge</b></span></a>
+  <nav class="links">
+    <a href="#features">功能</a>
+    <a href="#how">工作原理</a>
+    <a href="#measured">实测</a>
+    <a href="#install">安装</a>
+    <a href="#status">进度</a>
+  </nav>
+  <nav class="seg langs" aria-label="语言"><a href="../index.html" hreflang="en" lang="en">EN</a><a href="../pt-br/index.html" hreflang="pt-BR" lang="pt-BR" title="Português (Brasil)">PT</a><a class="on" href="index.html" aria-current="page" hreflang="zh-CN" lang="zh-CN" title="简体中文">中文</a></nav>
+  <a class="btn ghost sm gh" href="https://github.com/moacyrricardo/mifi-forge">GitHub ↗</a>
+  <button class="icon-btn" id="themeBtn" type="button" aria-label="切换浅色 / 深色主题"><svg class="i"><use href="#i-sun"/></svg></button>
+  <button class="icon-btn burger" type="button" aria-label="菜单" onclick="document.getElementById('nav').classList.toggle('open')"><svg class="i"><use href="#i-more"/></svg></button>
+</div></header>
+
+<main>
+<div class="hero"><div class="wrap grid">
+  <div>
+    <h1>为廉价 <em>4G MiFi 随身热点</em>带来更好的网页界面和真正的控制功能，无需更换原厂固件。</h1>
+    <p class="sub">手机优先的网页界面、短信、精确的电池页面、已连接设备的访问控制，以及 v0.2.0 新增的 Wi-Fi 中继。无需刷机，一条命令即可撤销。</p>
+    <div class="badges">
+      <span class="pill ok"><svg class="i"><use href="#i-check"/></svg>原厂 Android 4.4 固件，无需刷机</span>
+      <span class="pill"><svg class="i"><use href="#i-chip"/></svg>MF800 / MSM8916</span>
+      <span class="pill me"><svg class="i"><use href="#i-wifi"/></svg>新功能：Wi-Fi 中继</span>
+      <span class="pill">GPL-3.0</span>
+    </div>
+    <div class="card release">
+      <div class="head"><span class="ver">通过 USB 安装</span><span class="chip">v0.2.0</span></div>
+      <div class="meta">需要装有 <code class="i">adb</code> 和 <code class="i">curl</code> 的 Linux 或 macOS。中继功能还需要 JDK 17+、<code class="i">openssl</code> 和 <code class="i">python3</code>。</div>
+      <div class="code"><button class="btn ghost sm copy" type="button">复制</button>git clone https://github.com/moacyrricardo/mifi-forge.git
+cd mifi-forge
+./install.sh --reboot</div>
+      <div class="dl">
+        <a class="btn" href="https://github.com/moacyrricardo/mifi-forge/releases">发布版本 ↗</a>
+        <a class="btn ghost" href="#install">安装指南 <svg class="i"><use href="#i-down"/></svg></a>
+      </div>
+    </div>
+  </div>
+  <figure class="frame" style="margin:0">
+    <img class="shot" src="../assets/uplink-connected-crop-zh.png" width="950" height="770" alt="上网来源页面：已选择“Wi-Fi，4G 备用”，以 -58 dBm 连接到名为 HomeNet 的网络，下方是附近网络列表">
+    <figcaption>上网来源页面，正在中继“HomeNet”。演示数据，并非真实设备。</figcaption>
+  </figure>
+</div></div>
+
+<section id="features"><div class="wrap">
+  <p class="eyebrow">功能</p>
+  <h2>原厂面板缺少的功能，就在您现有的固件上</h2>
+  <p class="lead">固件本身已有的功能，界面都通过原厂 API 实现。其余功能来自 nui-api：热点上一个小型 root 后端，只能从您这一侧的网络访问。</p>
+  <div class="features">
+    <div class="card feat"><div class="av"><svg class="i"><use href="#i-home"/></svg></div><div><h3>为手机设计的界面</h3><p>手机上是底部标签栏，电脑上是侧边栏。浅色和深色主题，支持 English、Português (Brasil) 和中文。Wi-Fi 设置保存后会回读确认。</p></div></div>
+    <div class="card feat"><div class="av"><svg class="i"><use href="#i-devices"/></svg></div><div><h3>已连接设备</h3><p>实时列表、昵称、断开连接、阻止和白名单。您正在使用的设备不会把自己锁在外面。</p></div></div>
+    <div class="card feat"><div class="av"><svg class="i"><use href="#i-mail"/></svg></div><div><h3>短信</h3><p>按会话显示的收件箱和未读角标；发送和回复都经网络确认，重试时绝不重复发送。</p></div></div>
+    <div class="card feat"><div class="av"><svg class="i"><use href="#i-battery"/></svg></div><div><h3>电池</h3><p>精确百分比、充电状态、功耗、剩余时间估算和 24 小时图表。</p></div></div>
+    <div class="card feat new"><div class="av"><svg class="i"><use href="#i-wifi"/></svg></div><div><h3>Wi-Fi 中继 <span class="tag">新</span></h3><p>连接一个 2.4 GHz Wi-Fi 网络并通过热点共享。<i>仅 4G</i>、<i>仅 Wi-Fi</i> 或 <i>Wi-Fi，4G 备用</i>，并有看门狗在需要时切回 4G。</p></div></div>
+    <div class="card feat"><div class="av ok"><svg class="i"><use href="#i-restart"/></svg></div><div><h3>一条命令撤销</h3><p>无需刷机；<code class="i">/data</code> 之外唯一的改动是启动脚本中一行受保护的代码，修改前会先备份。<code class="i">./uninstall.sh</code> 即可恢复原厂状态。</p></div></div>
+  </div>
+  <div class="gallery">
+    <figure><img class="shot" src="../assets/home-1280-zh.png" width="1280" height="900" loading="lazy" alt="概览页面，浅色主题：通过 LTE 连接、已用流量、信号，以及默认管理员密码的提醒"><figcaption>概览，浅色。</figcaption></figure>
+    <figure><img class="shot" src="../assets/home-dark-1280-zh.png" width="1280" height="900" loading="lazy" alt="深色主题下的概览页面"><figcaption>概览，深色。</figcaption></figure>
+    <figure><img class="shot" src="../assets/devices-allow-1280-zh.png" width="1280" height="1140" loading="lazy" alt="白名单模式下的已连接设备页面，有四台已允许的设备"><figcaption>已连接设备，白名单。</figcaption></figure>
+  </div>
+  <p class="note">所有截图均使用内置演示数据（<code class="i">?mock</code>），并非真实设备。</p>
+</div></section>
+
+<section id="how"><div class="wrap">
+  <p class="eyebrow">工作原理</p>
+  <h2>与厂商应用并存，而不是取代它</h2>
+  <p class="lead">原厂固件照常运行。mifi-forge 增加了一个界面、一个辅助服务，以及（用于中继的）同一射频上的第二个 Wi-Fi 接口。</p>
+  <div class="path">
+    <div class="node"><div class="av"><svg class="i"><use href="#i-devices"/></svg></div><div>手机 / 电脑<small>照常连接热点</small></div></div><span class="arr">→</span>
+    <div class="node"><div class="av"><svg class="i"><use href="#i-wifi"/></svg></div><div>热点<small><code class="i">wlan0</code>，原厂 hostapd</small></div></div><span class="arr">→</span>
+    <div class="node hl"><div class="av"><svg class="i"><use href="#i-chip"/></svg></div><div>MiFi<small>NAT、独立路由表、看门狗</small></div></div><span class="arr">→</span>
+    <div class="node"><div class="av"><svg class="i"><use href="#i-wifi"/></svg></div><div>家庭 Wi-Fi<small><code class="i">wlan1</code>，客户端</small></div></div><span class="arr">→</span>
+    <div class="node"><div class="av"><svg class="i"><use href="#i-globe"/></svg></div><div>互联网</div></div>
+  </div>
+  <p class="backup"><svg class="i"><use href="#i-signal"/></svg><span>在 <i>Wi-Fi，4G 备用</i> 模式下，SIM 卡的 4G 作为备用；在 <i>仅 Wi-Fi</i> 模式下从不使用。</span></p>
+  <div class="two">
+    <div class="card"><h3><svg class="i"><use href="#i-chip"/></svg>与厂商应用并存</h3><ul>
+      <li>原厂应用继续负责 <code class="i">/ajax</code>、4G 看门狗、指示灯、复位键和 OTA 升级。</li>
+      <li><b>启动钩子</b>在每次开机、应用恢复其自带界面后重新应用新界面。</li>
+      <li><b>nui-api</b> 是运行在 <code class="i">192.168.100.1:8088</code> 上的小型 root busybox CGI（仅限局域网，使用相同的管理员密码），提供短信、电池、访问控制和中继功能。</li>
+    </ul></div>
+    <div class="card"><h3><svg class="i"><use href="#i-wifi"/></svg>中继的数据路径</h3><ul>
+      <li><b>一个 2.4 GHz 射频</b>同时承担两项工作：热点会切换到家庭网络的信道。</li>
+      <li>安装时在<b>您的电脑上修补</b>厂商应用，使其在中继占用射频时让出控制。<code class="i">/system</code> 中的原文件保持不变。</li>
+      <li><b>看门狗</b>每 5 秒检测一次上游网络并重新连接，在 <i>Wi-Fi，4G 备用</i> 模式下切回 4G。</li>
+      <li>上游网络被视为<b>不可信</b>：其中的任何设备都无法主动连接热点。</li>
+    </ul></div>
+  </div>
+</div></section>
+
+<section id="measured"><div class="wrap">
+  <p class="eyebrow">实测</p>
+  <h2>一台设备，一个地点</h2>
+  <div class="hw"><span class="pill"><svg class="i"><use href="#i-chip"/></svg>MF800-V2.4</span><span class="pill"><svg class="i"><use href="#i-devices"/></svg>一部手机连接热点</span><span class="pill"><svg class="i"><use href="#i-wifi"/></svg>一台 2.4 GHz 家用路由器</span></div>
+  <div class="card" style="padding:4px 4px">
+    <table class="nums">
+      <tr><td>经中继的测速</td><td>下行 <b>13 Mbps</b> · 上行 <b>25 Mbps</b> · 空闲延迟 <b>11 ms</b></td></tr>
+      <tr><td>热点启用 802.11n/WMM 之前</td><td>约 1.5 Mbps</td></tr>
+      <tr><td>中继时的持续运行时间</td><td><b>&gt; 2 天</b>，未重启</td></tr>
+      <tr><td>加入一个网络</td><td>约 <b>20 秒</b>完成</td></tr>
+    </table>
+  </div>
+  <p class="note">实际速度取决于上游信号和信道；信号低于 −70 dBm 时页面会提醒。</p>
+</div></section>
+
+<section id="install"><div class="wrap">
+  <p class="eyebrow">安装</p>
+  <h2>分步安装</h2>
+  <p class="lead">通过 USB，在 Linux 或 macOS 电脑上进行。再次运行安装程序即可升级已有安装。</p>
+  <div class="steps">
+    <div class="card step">
+      <h3>准备工具</h3>
+      <p><code class="i">adb</code> 和 <code class="i">curl</code>。中继功能还需要 JDK 17+、<code class="i">openssl</code> 和 <code class="i">python3</code>；缺少它们时会跳过中继，其余部分照常安装。</p>
+      <div class="code"><button class="btn ghost sm copy" type="button">复制</button>sudo apt install adb curl openjdk-17-jdk-headless openssl python3</div>
+    </div>
+    <div class="card step">
+      <h3>运行安装程序</h3>
+      <p>用 USB 连接热点。安装程序会自行开启 USB 调试、检查设备，发现任何不符就会停止。</p>
+      <div class="row"><div class="seg" id="instSeg"><button class="on" type="button" data-v="all">全部</button><button type="button" data-v="norep">不含中继</button><button type="button" data-v="nosms">不含短信</button></div></div>
+      <div class="code" id="instCode"></div>
+    </div>
+    <div class="card step">
+      <h3>打开 http://192.168.100.1/</h3>
+      <p style="margin:0">使用管理员密码登录。如果显示的是旧页面，请强制刷新。</p>
+    </div>
+    <div class="card step">
+      <h3>可选：连接一个 Wi-Fi 网络</h3>
+      <p><b style="color:var(--ink)">上网来源</b> → <b style="color:var(--ink)">扫描</b> → <b style="color:var(--ink)">隐藏网络…</b>，输入名称和密码，然后点 <b style="color:var(--ink)">加入并重启 Wi-Fi</b>。</p>
+      <div class="alert info"><svg class="i"><use href="#i-info"/></svg><div>完整指南及所有状态提示说明（英文）：<a href="https://github.com/moacyrricardo/mifi-forge/blob/main/docs/repeater.md">docs/repeater.md</a></div></div>
+    </div>
+  </div>
+</div></section>
+
+<section id="status"><div class="wrap">
+  <p class="eyebrow">进度</p>
+  <h2>目前进展</h2>
+  <p class="lead">已在一台插有可用 SIM 卡的 MF800-V2.4 上测试。同系列的其他主板（UZ801、UFI001C、UF896、H807）应该可用，但尚未试过。</p>
+  <div class="card">
+    <ul class="status">
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>新界面，重启后保持</li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>短信收发，防止重复发送</li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>电池页面，实时读数和记录</li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>断开 / 阻止 / 取消阻止，白名单</li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span><span><code class="i">install.sh</code> 升级，包括中继的完整升级流程</span></li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>中继：已连接家庭网络，运行超过 2 天，有手机通过它上网</li>
+      <li class="done"><span class="mk"><svg class="i"><use href="#i-check"/></svg></span>中继：Wi-Fi 指示灯亮起，电池供电下可用</li>
+      <li class="todo"><span class="mk"></span>中继：切回 4G（测试期间 SIM 卡没有流量）</li>
+      <li class="todo"><span class="mk"></span>中继：上游隔离探测、子网冲突时迁移地址、防火墙守护争用</li>
+      <li class="todo"><span class="mk"></span>中继：中继时按复位键、电池供电下连续运行数小时</li>
+      <li class="todo"><span class="mk"></span><span><code class="i">uninstall.sh</code> 完整流程；在从未改动过的设备上运行 <code class="i">install.sh</code></span></li>
+      <li class="todo"><span class="mk"></span>同系列的其他主板</li>
+    </ul>
+    <div class="legend"><span>✓ 已在设备上验证</span><span>☐ 尚未在硬件上验证</span></div>
+  </div>
+</div></section>
+</main>
+
+<footer><div class="wrap">
+  <div class="blurb"><b style="color:var(--ink)">mifi-forge</b>：用您现有的 MiFi 打造一台更好的 MiFi。非官方项目；设备是您的，风险也由您承担。</div>
+  <a href="https://github.com/moacyrricardo/mifi-forge">GitHub</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/releases">发布版本</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/blob/main/docs/repeater.md">中继指南</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/blob/main/docs/architecture.md">工作原理</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/blob/main/specs/001-done-wifi-repeater.md">Spec 001：Wi-Fi 中继</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge#prior-work-and-credits">致谢</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/issues">报告问题</a>
+  <a href="https://github.com/moacyrricardo/mifi-forge/blob/main/LICENSE">GPL-3.0</a>
+</div></footer>
+
+<div class="toast" id="toast" role="status"></div>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>

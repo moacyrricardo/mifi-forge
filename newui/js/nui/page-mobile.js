@@ -2,7 +2,7 @@
 (function (W) {
   'use strict';
   var U = W.NUI.ui, API = W.NUI_API, NUI = W.NUI, esc = U.esc, $ = U.$;
-  var AUTH = ['None', 'PAP', 'CHAP', 'CHAP/PAP'];
+  var AUTH = /* i18n */ ['None', 'PAP', 'CHAP', 'CHAP/PAP'];
   var SLOTS = 5;
 
   NUI.pages.mobile = function (view) {

@@ -127,7 +127,7 @@
       render();
     }
     function delThread(th) {
-      U.modal({ title: t('Delete conversation'), ok: t('Delete'), danger: true, html: '<p>' + esc(t('Delete all messages with') + ' ' + th.address) + '?</p>' }).then(function (v) {
+      U.modal({ title: t('Delete conversation'), ok: t('Delete'), danger: true, html: '<p>' + esc(t('Delete all messages with {n}?', { n: th.address })) + '</p>' }).then(function (v) {
         if (!v) return;
         th.msgs.forEach(function (m) { if (!API.mock) API.sms.del(m.id).catch(function () {}); });
         st.msgs = st.msgs.filter(function (x) { return x !== th; }); st.cur = null; st.detail = false; render(); U.toast(t('Conversation deleted'));

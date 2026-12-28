@@ -62,7 +62,7 @@
       if (!acl && st.tab !== 'on') st.tab = 'on';
       var wifiN = st.list.filter(function (c) { return !c.usb; }).length;
       var n = parseInt(st.count && st.count.client_num, 10), max = parseInt(st.count && st.count.maxSta, 10);
-      var h = '<div class="tabs" role="tablist"><button type="button" role="tab" data-tab="on" class="' + (st.tab === 'on' ? 'on' : '') + '">' + esc(t('Connected')) + '<span class="n">' + st.list.length + '</span></button>' +
+      var h = '<div class="tabs" role="tablist"><button type="button" role="tab" data-tab="on" class="' + (st.tab === 'on' ? 'on' : '') + '">' + esc(t('Connected|devices tab')) + '<span class="n">' + st.list.length + '</span></button>' +
         (acl ? '<button type="button" role="tab" data-tab="acl" class="' + (st.tab === 'acl' ? 'on' : '') + '">' + esc(listName) + '<span class="n">' + aclList.length + '</span></button>' : '') + '</div>';
       if (st.tab === 'on') {
         var rows = st.list.slice().sort(function (a, b) {

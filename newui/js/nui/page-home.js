@@ -25,7 +25,7 @@
           esc(NUI.radio.okAt ? U.ago(NUI.radio.okAt) + '. ' + t('Values below may be out of date.') : t('Can\'t read status from the hotspot yet.')) + '</div></div>';
       }
       if (sim && !sim.ok) {
-        var M = {
+        var M = /* i18n */ {
           absent: ['No SIM card detected', 'Power off the hotspot, insert a SIM, then turn it back on. Wi-Fi and these settings keep working without one.'],
           pin: ['SIM card is PIN-locked', 'This firmware can\'t enter a PIN. Put the SIM in a phone, turn off the PIN lock, then put it back.'],
           puk: ['SIM card is blocked (PUK)', 'Get the PUK code from your carrier and unblock the SIM in a phone.'],

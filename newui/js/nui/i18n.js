@@ -1,11 +1,12 @@
-/* i18n: English strings are the keys; ZH holds translations. Missing → English. */
+/* i18n: English strings are the keys; PT (pt-BR) and ZH hold translations. Missing → English.
+   Coverage: node tools/i18n-check.mjs (pt-BR must have every key). */
 (function (W) {
   'use strict';
   var ZH = {
     'Sign in to your hotspot': '登录您的热点', 'Manage mobile data, Wi-Fi and device settings.': '管理移动数据、Wi-Fi 和设备设置。',
     'Username': '用户名', 'Password': '密码', 'Sign in': '登录', 'Signing in…': '正在登录…', 'Sign out': '退出登录',
     'Default login is printed on the device label.': '默认登录信息印在设备标签上。',
-    'Please enter username and password.': '请输入用户名和密码。',
+    'Please enter username and password.': '请输入用户名和密码。', 'Login failed': '登录失败',
     'Overview': '概览', 'Connection': '连接', 'Mobile network': '移动网络', 'SIM card': 'SIM 卡', 'Wi-Fi': 'Wi-Fi',
     'Wi-Fi network': 'Wi-Fi 网络', 'Connected devices': '已连接设备', 'Devices': '设备', 'System': '系统', 'Device': '设备',
     'Admin password': '管理员密码', 'Help': '帮助', 'More': '更多', 'Network': '网络',
@@ -246,26 +247,318 @@
     'Rename': '重命名',
     'WPA2 · AES': 'WPA2 · AES'
   };
+  /* Português (Brasil). "Hotspot" is "roteador" (what people call a MiFi here); "uplink" is
+     "rede de origem" (where the internet comes from in repeater mode). */
+  var PT = {
+    // sign-in
+    'Sign in to your hotspot': 'Entre no seu roteador', 'Manage mobile data, Wi-Fi and device settings.': 'Gerencie dados móveis, Wi-Fi e configurações do aparelho.',
+    'Username': 'Usuário', 'Password': 'Senha', 'Sign in': 'Entrar', 'Signing in…': 'Entrando…', 'Sign out': 'Sair',
+    'Default login is printed on the device label.': 'O login padrão está na etiqueta do aparelho.',
+    'Please enter username and password.': 'Informe o usuário e a senha.', 'Login failed': 'Falha ao entrar',
+    // navigation
+    'Overview': 'Visão geral', 'Connection': 'Conexão', 'Mobile network': 'Rede móvel', 'SIM card': 'Chip (SIM)', 'Wi-Fi': 'Wi-Fi',
+    'Wi-Fi network': 'Rede Wi-Fi', 'Connected devices': 'Dispositivos conectados', 'Devices': 'Dispositivos', 'System': 'Sistema', 'Device': 'Aparelho',
+    'Admin password': 'Senha de administrador', 'Help': 'Ajuda', 'More': 'Mais', 'Network': 'Rede', 'Messages': 'Mensagens',
+    'Internet source': 'Origem da internet', 'Battery': 'Bateria',
+    // context keys (see t() below): same English word, different Portuguese form
+    'Connected|devices tab': 'Conectados', 'Connected|network': 'Conectada', 'Not connected|network': 'Não conectada', 'Saved|network': 'Salva',
+    'Light': 'Claro', 'Dark': 'Escuro', 'Auto': 'Auto', 'Theme': 'Tema', 'Language': 'Idioma',
+    // status
+    'Connected': 'Conectado', 'Not connected': 'Não conectado', 'No SIM card': 'Sem chip', 'No signal': 'Sem sinal', 'Mobile data off': 'Dados móveis desligados',
+    'Online': 'Online', 'Offline': 'Offline', 'Charging': 'Carregando', 'Received': 'Recebido', 'Sent': 'Enviado', 'Signal': 'Sinal',
+    'Mobile data': 'Dados móveis', 'Mobile data on': 'Dados móveis ligados', 'Share your mobile connection over Wi-Fi.': 'Compartilhe a conexão móvel pelo Wi-Fi.',
+    'Unavailable without a ready SIM card.': 'Indisponível sem um chip pronto.', 'Checking SIM…': 'Verificando o chip…', 'Hotspot': 'Roteador',
+    'LAN address': 'Endereço local', 'Internet IP': 'IP da internet', 'DNS': 'DNS', 'Edit': 'Editar', 'Manage': 'Gerenciar', 'Details': 'Detalhes',
+    'Updated just now': 'Atualizado agora', 'Updated {n} s ago': 'Atualizado há {n} s', 'Updated {n} min ago': 'Atualizado há {n} min',
+    'Updated {n} h ago': 'Atualizado há {n} h', 'Updated {n} d ago': 'Atualizado há {n} dias',
+    'Hotspot not responding': 'O roteador não responde', 'Values below may be out of date.': 'Os valores abaixo podem estar desatualizados.',
+    'Can\'t read status from the hotspot yet.': 'Ainda não foi possível ler o status do roteador.',
+    'Raw counter: {n} (unit assumed KB, as in the stock UI)': 'Contador bruto: {n} (unidade presumida em KB, como na interface original)',
+    '{n} of 4 bars': '{n} de 4 barras', 'Low': 'Baixa', 'Hotspot address': 'Endereço do roteador',
+    '{n} of {m} connected': '{n} de {m} conectados',
+    'Internet via 4G': 'Internet via 4G', 'Internet via Wi-Fi · {s}': 'Internet via Wi-Fi · {s}',
+    'No internet: Wi-Fi uplink down (Wi-Fi only)': 'Sem internet: rede de origem fora do ar (só Wi-Fi)',
+    'You\'re using the default admin password': 'Você está usando a senha de administrador padrão',
+    'Anyone on your Wi-Fi could sign in here. Change it now.': 'Qualquer pessoa no seu Wi-Fi pode entrar aqui. Troque agora.',
+    'Change': 'Alterar',
+    // buttons and common
+    'Save': 'Salvar', 'Cancel': 'Cancelar', 'Apply': 'Aplicar', 'Refresh': 'Atualizar', 'Copy': 'Copiar', 'Copied': 'Copiado',
+    'Close': 'Fechar', 'Undo': 'Desfazer', 'Remove': 'Remover', 'Reload': 'Recarregar', 'Check again': 'Verificar de novo', 'Checking…': 'Verificando…',
+    'Loading…': 'Carregando…', 'Saving…': 'Salvando…', 'Saved': 'Salvo', 'Save failed': 'Falha ao salvar', 'Applying…': 'Aplicando…',
+    'Try saving again.': 'Tente salvar de novo.', 'Try again': 'Tentar de novo', 'OK': 'OK', 'Default': 'Padrão',
+    'On': 'Ligado', 'Off': 'Desligado', 'None': 'Nenhuma', 'none': 'nenhum', 'optional': 'opcional', 'Name': 'Nome', 'IP address': 'Endereço IP',
+    'Status': 'Status', 'Unavailable': 'Indisponível', 'Not available': 'Indisponível', 'Not available on this unit': 'Indisponível neste aparelho',
+    'Sort': 'Ordenar', 'Actions': 'Ações', 'Show password': 'Mostrar senha', 'Hotspot unreachable': 'Roteador inacessível', 'Timed out': 'Tempo esgotado',
+    'Showing the list from {when}.': 'Mostrando a lista de {when}.',
+    'Sending the change to the hotspot.': 'Enviando a alteração para o roteador.',
+    'Change not confirmed': 'Alteração não confirmada', 'Still waiting for the hotspot': 'Ainda aguardando o roteador',
+    'Type {w} to confirm': 'Digite {w} para confirmar',
+    // SIM
+    'Ready': 'Pronto', 'Absent': 'Ausente', 'PIN required': 'PIN necessário', 'PUK required': 'PUK necessário', 'Network locked': 'Bloqueado pela operadora',
+    'Active SIM': 'Chip ativo', 'Physical SIM': 'Chip físico', 'Card in the slot.': 'Chip na gaveta.',
+    'Card status and which SIM the hotspot uses.': 'Status do chip e qual chip o roteador usa.',
+    'No eSIM is provisioned on this device.': 'Nenhum eSIM configurado neste aparelho.',
+    'Power off the hotspot before inserting a SIM.': 'Desligue o roteador antes de inserir um chip.',
+    'Insert or unlock a SIM to go online.': 'Insira ou desbloqueie um chip para se conectar.',
+    'SIM card locked': 'Chip bloqueado',
+    'No SIM card detected': 'Nenhum chip detectado',
+    'Power off the hotspot, insert a SIM, then turn it back on. Wi-Fi and these settings keep working without one.': 'Desligue o roteador, insira um chip e ligue de novo. O Wi-Fi e estas configurações funcionam mesmo sem chip.',
+    'SIM card is PIN-locked': 'O chip está bloqueado por PIN',
+    'This firmware can\'t enter a PIN. Put the SIM in a phone, turn off the PIN lock, then put it back.': 'Este firmware não consegue digitar o PIN. Coloque o chip em um celular, desative o bloqueio por PIN e coloque-o de volta.',
+    'SIM card is blocked (PUK)': 'O chip está bloqueado (PUK)',
+    'Get the PUK code from your carrier and unblock the SIM in a phone.': 'Peça o código PUK à sua operadora e desbloqueie o chip em um celular.',
+    'SIM not accepted': 'Chip não aceito',
+    'This hotspot is locked to another network.': 'Este roteador está bloqueado para outra operadora.',
+    'SIM status: {s}': 'Status do chip: {s}',
+    // mobile network
+    'Automatic': 'Automático', '4G only': 'Só 4G', '3G only': 'Só 3G', 'Recommended': 'Recomendado', 'Legacy': 'Antigo', 'Unsafe': 'Inseguro',
+    'Network mode': 'Modo de rede', 'Network mode saved': 'Modo de rede salvo', 'Now on: {x}': 'Atual: {x}',
+    'Uses 4G when available and falls back to 3G.': 'Usa 4G quando disponível e volta para 3G se precisar.',
+    'Fastest, but no service where LTE isn\'t available.': 'Mais rápido, mas fica sem serviço onde não há LTE.',
+    'For poor LTE coverage or 3G-only plans.': 'Para cobertura LTE fraca ou planos só 3G.',
+    'This firmware doesn\'t report the saved preference. Pick one to set it.': 'Este firmware não informa a preferência salva. Escolha uma para defini-la.',
+    'Radio preference and your carrier\'s access point (APN).': 'Preferência de rede e o ponto de acesso (APN) da operadora.',
+    'APN profiles': 'Perfis de APN', 'APN': 'APN', 'Use this profile': 'Usar este perfil', 'In use': 'Em uso', 'Add profile': 'Adicionar perfil',
+    'Profile name': 'Nome do perfil', 'Authentication': 'Autenticação', 'PAP': 'PAP', 'CHAP': 'CHAP', 'CHAP/PAP': 'CHAP/PAP',
+    'APN provided by the SIM / network': 'APN fornecido pelo chip / pela rede', 'Profile {n}': 'Perfil {n}', 'Empty slot {n} of {m}': 'Posição vazia {n} de {m}',
+    'Profile saved': 'Perfil salvo', 'Profile name and APN are required': 'Nome do perfil e APN são obrigatórios',
+    'Couldn\'t read APN profiles.': 'Não foi possível ler os perfis de APN.',
+    'Most SIMs work with Automatic. Only add a profile if your carrier gave you APN details.': 'A maioria dos chips funciona no Automático. Só adicione um perfil se a operadora passou os dados de APN.',
+    'Saving doesn\'t switch to this profile. Use it afterwards to connect with it.': 'Salvar não troca para este perfil. Depois, toque em “Usar este perfil” para se conectar com ele.',
+    'Use “{n}”?': 'Usar “{n}”?', 'Now using “{n}”': 'Usando “{n}”',
+    'Mobile data reconnects with this APN. Devices may lose internet for a few seconds.': 'Os dados móveis reconectam com este APN. Os dispositivos podem ficar sem internet por alguns segundos.',
+    'Trying to connect to the mobile network…': 'Tentando conectar à rede móvel…',
+    'No mobile network in range. Try moving the hotspot near a window.': 'Nenhuma rede móvel ao alcance. Tente levar o roteador para perto de uma janela.',
+    // Wi-Fi
+    'Name, security and password for your hotspot.': 'Nome, segurança e senha do seu roteador.',
+    'Network name (SSID)': 'Nome da rede (SSID)', 'Network name': 'Nome da rede', 'Security': 'Segurança', 'Save name': 'Salvar nome', 'Save security': 'Salvar segurança',
+    'Wi-Fi password': 'Senha do Wi-Fi', '1–32 characters.': '1 a 32 caracteres.',
+    '8–63 letters and digits (A–Z, a–z, 0–9). Symbols aren\'t supported by this firmware.': '8 a 63 letras e números (A–Z, a–z, 0–9). Este firmware não aceita símbolos.',
+    'WPA2 · AES': 'WPA2 · AES', 'WPA2 · TKIP': 'WPA2 · TKIP', 'WPA · AES': 'WPA · AES', 'WPA · TKIP': 'WPA · TKIP', 'Open': 'Aberta',
+    'Works with all modern devices.': 'Funciona com todos os dispositivos atuais.', 'Only if a device can\'t join with AES.': 'Só se algum dispositivo não conseguir entrar com AES.',
+    'For very old devices.': 'Para dispositivos muito antigos.', 'Oldest option. Slow and weak.': 'Opção mais antiga. Lenta e fraca.',
+    'No password. Anyone nearby can join and use your data.': 'Sem senha. Qualquer pessoa por perto pode entrar e usar seus dados.',
+    'Weak — easy to guess': 'Fraca — fácil de adivinhar', 'Fair': 'Razoável', 'Good': 'Boa', 'Strong': 'Forte',
+    'Each save restarts Wi-Fi. Devices — including this one, if it\'s on Wi-Fi — disconnect and must rejoin. This page then checks the change automatically.': 'Cada salvamento reinicia o Wi-Fi. Os dispositivos — inclusive este, se estiver no Wi-Fi — desconectam e precisam entrar de novo. Depois esta página confere a alteração sozinha.',
+    'Rename Wi-Fi to “{s}”?': 'Renomear o Wi-Fi para “{s}”?', 'Save & restart Wi-Fi': 'Salvar e reiniciar o Wi-Fi', 'Switch & restart Wi-Fi': 'Trocar e reiniciar o Wi-Fi',
+    'Change Wi-Fi security?': 'Alterar a segurança do Wi-Fi?',
+    'Wi-Fi restarts for about 30 seconds. Every connected device drops off.': 'O Wi-Fi reinicia por cerca de 30 segundos. Todos os dispositivos conectados caem.',
+    'Wi-Fi restarts briefly. This page reconnects automatically.': 'O Wi-Fi reinicia rapidamente. Esta página reconecta sozinha.',
+    'Wi-Fi restarts for a few seconds to apply this.': 'O Wi-Fi reinicia por alguns segundos para aplicar isso.',
+    'Wi-Fi is restarting…': 'O Wi-Fi está reiniciando…', 'Wi-Fi is turned off on the hotspot.': 'O Wi-Fi está desligado no roteador.',
+    'An open network lets anyone nearby use your data allowance and see unencrypted traffic.': 'Uma rede aberta permite que qualquer pessoa por perto use sua franquia de dados e veja o tráfego sem criptografia.',
+    'Devices can rejoin “{s}” without a password.': 'Os dispositivos podem entrar de novo em “{s}” sem senha.',
+    'Reconnect your devices to “{s}” with the same password.': 'Reconecte seus dispositivos em “{s}” com a mesma senha.',
+    'Rejoin “{s}” with the new password on each device.': 'Entre de novo em “{s}” com a nova senha em cada dispositivo.',
+    'If this device is on Wi-Fi, reconnect it to “{s}”. This page checks automatically.': 'Se este dispositivo estiver no Wi-Fi, reconecte-o em “{s}”. Esta página confere sozinha.',
+    'Make sure this device is connected to “{s}”, then check again.': 'Confira se este dispositivo está conectado em “{s}” e verifique de novo.',
+    'The hotspot still reports “{s}”.': 'O roteador ainda informa “{s}”.',
+    'The hotspot reports a different password.': 'O roteador informa uma senha diferente.',
+    'The hotspot reports a different security mode.': 'O roteador informa um modo de segurança diferente.',
+    'Verified — Wi-Fi settings applied': 'Confirmado — configurações do Wi-Fi aplicadas',
+    'Channel': 'Canal',
+    'One radio serves both the uplink and this hotspot, so they share a channel. Change it on that network\'s router, or switch to 4G only on the Internet source page.': 'Um único rádio atende a rede de origem e este roteador, então eles dividem o canal. Mude o canal no roteador daquela rede ou troque para Só 4G na página Origem da internet.',
+    // devices
+    'Who\'s on your hotspot right now, and who may join.': 'Quem está no seu roteador agora e quem pode entrar.',
+    'Block': 'Bloquear', 'Unblock': 'Desbloquear', 'Disconnect': 'Desconectar', 'Rename': 'Renomear', 'Copy MAC address': 'Copiar endereço MAC',
+    'Blocked': 'Bloqueados', 'Allowed': 'Permitidos', 'Allow': 'Permitir', 'Block list': 'Lista de bloqueio', 'Allow list': 'Lista de permissão', 'Who can join': 'Quem pode entrar',
+    'This device': 'Este dispositivo', 'Unknown device': 'Dispositivo desconhecido', 'Nickname': 'Apelido', 'Rename device': 'Renomear dispositivo', 'Device renamed': 'Dispositivo renomeado',
+    'A nickname saved in this browser only. The device\'s own name ({n}) is unchanged.': 'Um apelido salvo só neste navegador. O nome do próprio dispositivo ({n}) não muda.',
+    'Block list active': 'Lista de bloqueio ativa', 'Allow list active': 'Lista de permissão ativa',
+    'Anyone with the Wi-Fi password can join, except blocked devices.': 'Quem tiver a senha do Wi-Fi pode entrar, exceto os dispositivos bloqueados.',
+    'Only devices on the list get internet. Others can still join the Wi-Fi, but can\'t go online.': 'Só os dispositivos da lista têm internet. Os outros ainda entram no Wi-Fi, mas ficam sem internet.',
+    'Only listed devices will be able to join your Wi-Fi. The list starts with the {n} Wi-Fi devices connected now, so nobody here is locked out.': 'Só os dispositivos da lista vão poder entrar no seu Wi-Fi. A lista começa com os {n} dispositivos Wi-Fi conectados agora, então ninguém aqui fica de fora.',
+    'Anyone with the Wi-Fi password will be able to join again, except blocked devices. Your allow list is kept.': 'Quem tiver a senha do Wi-Fi vai poder entrar de novo, exceto os dispositivos bloqueados. Sua lista de permissão é mantida.',
+    'Switch to allow list?': 'Mudar para lista de permissão?', 'Switch to block list?': 'Mudar para lista de bloqueio?',
+    'Block {n}?': 'Bloquear {n}?', 'Block it': 'Bloquear',
+    'It\'s disconnected now and can\'t rejoin, even with the Wi-Fi password. Other devices stay connected. You can unblock it later.': 'Ele é desconectado agora e não consegue voltar, nem com a senha do Wi-Fi. Os outros dispositivos continuam conectados. Você pode desbloqueá-lo depois.',
+    'It will be disconnected and can\'t rejoin until you allow it again.': 'Ele será desconectado e não poderá voltar até você permitir de novo.',
+    'Blocked devices can\'t join your Wi-Fi, even with the right password.': 'Dispositivos bloqueados não entram no seu Wi-Fi, nem com a senha certa.',
+    'Add a device here before it tries to connect.': 'Adicione um dispositivo aqui antes que ele tente se conectar.',
+    'Can\'t block this device': 'Não é possível bloquear este dispositivo',
+    'The hotspot couldn\'t identify this device. If you\'re on Wi-Fi, make sure it\'s in the Connected list first.': 'O roteador não conseguiu identificar este dispositivo. Se você estiver no Wi-Fi, confira antes se ele aparece na lista de conectados.',
+    'You\'d lose access to this page': 'Você perderia o acesso a esta página',
+    'Removing this device would lock you out': 'Remover este dispositivo deixaria você sem acesso',
+    'USB-tethered devices can\'t be removed over Wi-Fi': 'Dispositivos conectados por USB não podem ser removidos pelo Wi-Fi',
+    'Remove from allow list': 'Remover da lista de permissão', 'Remove {n} from the allow list?': 'Remover {n} da lista de permissão?',
+    '{n} removed from the allow list': '{n} removido da lista de permissão',
+    '{n} blocked': '{n} bloqueado', '{n} unblocked — it can join again': '{n} desbloqueado — pode entrar de novo',
+    '{n} disconnected — it can rejoin': '{n} desconectado — pode entrar de novo',
+    'MAC address allowed': 'Endereço MAC permitido', 'MAC address blocked': 'Endereço MAC bloqueado',
+    'Enter a MAC address like 3C:28:6D:11:22:33': 'Digite um endereço MAC como 3C:28:6D:11:22:33',
+    'No devices connected.': 'Nenhum dispositivo conectado.', 'No blocked devices.': 'Nenhum dispositivo bloqueado.', 'The allow list is empty.': 'A lista de permissão está vazia.',
+    'Couldn\'t load the device list.': 'Não foi possível carregar a lista de dispositivos.', 'Device list refreshed': 'Lista de dispositivos atualizada',
+    '{n} of {m} Wi-Fi slots used': '{n} de {m} vagas de Wi-Fi em uso', 'Max devices': 'Máximo de dispositivos',
+    'Disconnecting and blocking devices needs the access-control add-on, which isn\'t installed on this hotspot.': 'Para desconectar e bloquear dispositivos é preciso o complemento de controle de acesso, que não está instalado neste roteador.',
+    'Access control didn\'t come back': 'O controle de acesso não voltou',
+    'LAN & DHCP': 'Rede local e DHCP', 'Address pool': 'Faixa de endereços', 'DNS server 1': 'Servidor DNS 1', 'DNS server 2': 'Servidor DNS 2',
+    'Save DNS': 'Salvar DNS', 'DNS saved': 'DNS salvo', 'Enter IPv4 addresses like 8.8.8.8': 'Digite endereços IPv4 como 8.8.8.8',
+    'DNS servers handed out to connected devices. The address pool is fixed on this firmware.': 'Servidores DNS entregues aos dispositivos conectados. A faixa de endereços é fixa neste firmware.',
+    // device / system
+    'Hardware details and maintenance.': 'Detalhes do hardware e manutenção.', 'About': 'Sobre', 'Maintenance': 'Manutenção',
+    'Firmware': 'Firmware', 'Manufacturer': 'Fabricante', 'Restart': 'Reiniciar', 'Restarting…': 'Reiniciando…', 'Restart hotspot?': 'Reiniciar o roteador?',
+    'Reboots the hotspot. Takes about a minute.': 'Reinicia o roteador. Leva cerca de um minuto.',
+    'All connected devices lose internet for about a minute. This page reconnects when the hotspot is back.': 'Todos os dispositivos conectados ficam sem internet por cerca de um minuto. Esta página reconecta quando o roteador voltar.',
+    'The hotspot will be back in about a minute.': 'O roteador volta em cerca de um minuto.', 'Hotspot is back online': 'O roteador voltou',
+    'Factory reset': 'Restaurar padrão de fábrica', 'Factory reset?': 'Restaurar o padrão de fábrica?', 'Reset…': 'Restaurar…', 'Erase & reset': 'Apagar e restaurar',
+    'Restoring factory settings…': 'Restaurando o padrão de fábrica…',
+    'Erases Wi-Fi name and password, APN profiles and the admin password.': 'Apaga o nome e a senha do Wi-Fi, os perfis de APN e a senha de administrador.',
+    'This erases your Wi-Fi name and password, APN profiles and admin password. Afterwards, join the Wi-Fi network printed on the device label and sign in with the default login.': 'Isso apaga o nome e a senha do Wi-Fi, os perfis de APN e a senha de administrador. Depois, entre na rede Wi-Fi da etiqueta do aparelho e use o login padrão.',
+    'Then join the Wi-Fi network printed on the device label.': 'Depois, entre na rede Wi-Fi da etiqueta do aparelho.',
+    'A factory reset restores the login printed on the device label.': 'Restaurar o padrão de fábrica volta o login da etiqueta do aparelho.',
+    'Protects this settings page. It\'s not your Wi-Fi password.': 'Protege esta página de configurações. Não é a senha do Wi-Fi.',
+    'Current password': 'Senha atual', 'New password': 'Nova senha', 'Confirm new password': 'Confirme a nova senha', 'Update password': 'Atualizar senha',
+    'Admin password updated': 'Senha de administrador atualizada', 'Passwords don\'t match.': 'As senhas não coincidem.', 'Passwords match': 'As senhas coincidem',
+    'Use at least 6 characters.': 'Use pelo menos 6 caracteres.', 'The new password must be different.': 'A nova senha precisa ser diferente.',
+    // help
+    'User manual': 'Manual do usuário', 'User manual and quick answers.': 'Manual do usuário e respostas rápidas.', 'Common fixes': 'Soluções comuns',
+    'No internet?': 'Sem internet?', 'Check the SIM card page, then Mobile network → APN profiles.': 'Veja a página do chip e depois Rede móvel → Perfis de APN.',
+    'Forgot the Wi-Fi password?': 'Esqueceu a senha do Wi-Fi?', 'Locked out of this page?': 'Sem acesso a esta página?',
+    'Sign in from a device on USB, or factory-reset and use the password on the label.': 'Entre por um dispositivo ligado via USB ou restaure o padrão de fábrica e use a senha da etiqueta.',
+    'Can\'t reach the hotspot': 'Não foi possível acessar o roteador',
+    'Check that the hotspot is powered on, then reload.': 'Confira se o roteador está ligado e recarregue a página.',
+    'Join the Wi-Fi network printed on the device label, then reload.': 'Entre na rede Wi-Fi da etiqueta do aparelho e recarregue a página.',
+    'Wi-Fi still works, but devices have no internet.': 'O Wi-Fi continua funcionando, mas os dispositivos ficam sem internet.',
+    // messages
+    'New message': 'Nova mensagem', 'No SIM card inserted': 'Nenhum chip inserido', 'conversations': 'conversas', 'SMS on the inserted SIM': 'SMS do chip inserido',
+    'Messaging add-on not active': 'Complemento de mensagens inativo',
+    'The SMS backend is not installed, or your session has no messaging token. Sign out and back in to enable it.': 'O serviço de SMS não está instalado ou sua sessão não tem token de mensagens. Saia e entre de novo para ativá-lo.',
+    'Could not load messages': 'Não foi possível carregar as mensagens', 'Insert a SIM to use messaging': 'Insira um chip para usar as mensagens',
+    'No messages yet': 'Nenhuma mensagem ainda', 'Messaging needs a SIM with an active plan. Your inbox will appear here.': 'As mensagens precisam de um chip com plano ativo. Sua caixa de entrada vai aparecer aqui.',
+    'Received and sent messages will appear here.': 'As mensagens recebidas e enviadas vão aparecer aqui.', 'Select a conversation': 'Selecione uma conversa',
+    'Delete conversation': 'Excluir conversa', 'Text message': 'Mensagem de texto', 'Send': 'Enviar', 'Delete': 'Excluir',
+    'Delete all messages with {n}?': 'Excluir todas as mensagens da conversa com {n}?', 'Conversation deleted': 'Conversa excluída',
+    'Insert a SIM to send messages': 'Insira um chip para enviar mensagens', 'Message sent': 'Mensagem enviada',
+    'Sending needs the SMS send helper (not yet installed)': 'O envio precisa do assistente de envio de SMS (ainda não instalado)', 'Send failed': 'Falha no envio',
+    'SMS (multipart)': 'SMS (em partes)', 'No conversations yet — reply to an incoming message to start one.': 'Nenhuma conversa ainda — responda a uma mensagem recebida para começar.',
+    'Sign in again to use Messages': 'Entre de novo para usar as Mensagens',
+    'Your messaging session ended (the hotspot restarted or it has been 12 hours).': 'Sua sessão de mensagens terminou (o roteador reiniciou ou já se passaram 12 horas).',
+    'now': 'agora', '{n} min': 'há {n} min', '{n} h': 'há {n} h', 'Yesterday': 'Ontem',
+    // battery
+    'Charge, power use and how long it will last.': 'Carga, consumo e quanto tempo ainda dura.',
+    'Fully charged': 'Carga completa', 'Running on USB power.': 'Funcionando com energia USB.',
+    'About {t} to full': 'Cerca de {t} para carga completa', 'Charging slows down near 100%, so the last part takes longer.': 'A carga fica mais lenta perto de 100%, então o final demora mais.',
+    'Draining while plugged in': 'Descarregando mesmo na tomada', 'On battery': 'Na bateria', 'About {t} left at the current use': 'Cerca de {t} restantes no uso atual',
+    'Plugged in': 'Na tomada', 'Not enough data for an estimate yet.': 'Ainda não há dados suficientes para uma estimativa.',
+    'Collecting data. The chart fills in over the next hour.': 'Coletando dados. O gráfico se completa ao longo da próxima hora.',
+    'Charge level went from {a}% to {b}% between {s} and {e}': 'A carga foi de {a}% para {b}% entre {s} e {e}',
+    'charging {n} mA': 'carregando {n} mA', 'using {n} mA': 'consumindo {n} mA', 'Battery critically low': 'Bateria criticamente baixa', 'Battery low': 'Bateria baixa',
+    'Estimated from the last 30 minutes of power use and the {m} mAh battery rating.': 'Estimado a partir do consumo dos últimos 30 minutos e da capacidade nominal de {m} mAh da bateria.',
+    'Power': 'Energia', 'Charging current': 'Corrente de carga', 'Power draw': 'Consumo', 'Average (30 min)': 'Média (30 min)', 'Voltage': 'Tensão',
+    'Temperature': 'Temperatura', 'Health': 'Saúde', 'Power source': 'Fonte de energia', 'USB': 'USB', 'Battery rating': 'Capacidade nominal',
+    'Charge level history': 'Histórico de carga', 'Sign in again to see battery details': 'Entre de novo para ver os detalhes da bateria',
+    'Your session with the hotspot add-on ended (it restarted or it has been 12 hours).': 'Sua sessão com o complemento do roteador terminou (ele reiniciou ou já se passaram 12 horas).',
+    'Battery details need the hotspot add-on': 'Os detalhes da bateria precisam do complemento do roteador',
+    'The stock firmware only reports 1 to 4 bars. Sign out and back in once the nui-api add-on is installed.': 'O firmware original só informa de 1 a 4 barras. Saia e entre de novo depois de instalar o complemento nui-api.',
+    '{h} h {m} min': '{h} h {m} min', '{m} minutes': '{m} minutos',
+    'Overheat': 'Superaquecida', 'Dead': 'Sem funcionar', 'Over voltage': 'Sobretensão', 'Cold': 'Fria', 'Unknown': 'Desconhecida', 'Unspecified failure': 'Falha não especificada',
+    // Internet source (Wi-Fi repeater)
+    'Where the hotspot gets its internet: your SIM (4G) or another Wi-Fi network.': 'De onde o roteador tira a internet: do seu chip (4G) ou de outra rede Wi-Fi.',
+    'Wi-Fi, 4G backup': 'Wi-Fi, 4G de reserva', 'Wi-Fi only': 'Só Wi-Fi', '4G': '4G', 'nothing': 'nada', 'Wi-Fi · {s}': 'Wi-Fi · {s}',
+    'Use the SIM\'s mobile data. The hotspot picks its own Wi-Fi channel.': 'Usa os dados móveis do chip. O roteador escolhe o próprio canal de Wi-Fi.',
+    'Use Wi-Fi while it\'s in range. Switch to 4G automatically if it drops.': 'Usa o Wi-Fi enquanto estiver ao alcance. Troca para 4G sozinho se ele cair.',
+    'Use another Wi-Fi network. Mobile data is never used, even if that network drops.': 'Usa outra rede Wi-Fi. Os dados móveis nunca são usados, mesmo se essa rede cair.',
+    'Now using: {n}': 'Em uso: {n}', 'Changing the source restarts the hotspot\'s Wi-Fi for about 30 seconds.': 'Trocar a origem reinicia o Wi-Fi do roteador por cerca de 30 segundos.',
+    'Wrong password: the network rejected it.': 'Senha errada: a rede recusou.',
+    'Your hotspot must use WPA2-AES security to share a Wi-Fi uplink. Change it on the Wi-Fi network page first.': 'Seu roteador precisa usar segurança WPA2-AES para repetir outra rede Wi-Fi. Altere isso antes na página Rede Wi-Fi.',
+    'This network uses every address range the hotspot can move to, so it can\'t be shared.': 'Esta rede usa todas as faixas de endereço para onde o roteador poderia mudar, então não dá para compartilhá-la.',
+    'The network didn\'t answer. Check that it\'s in range and on 2.4 GHz.': 'A rede não respondeu. Confira se ela está ao alcance e em 2,4 GHz.',
+    'The network didn\'t give the hotspot an address.': 'A rede não deu um endereço ao roteador.',
+    'The network\'s router didn\'t answer.': 'O roteador da rede não respondeu.',
+    'The network has no working internet (name lookups failed). It may need a sign-in page.': 'A rede está sem internet funcionando (a resolução de nomes falhou). Talvez ela exija uma página de login.',
+    'Wi-Fi only isn\'t available on this firmware (it can\'t block mobile data for clients).': 'O modo Só Wi-Fi não está disponível neste firmware (ele não consegue bloquear os dados móveis para os clientes).',
+    'The Wi-Fi uplink was lost for about 5 minutes, so the hotspot went back to 4G. It keeps retrying.': 'A rede de origem caiu por cerca de 5 minutos, então o roteador voltou para o 4G. Ele continua tentando.',
+    'The Wi-Fi network changed its addresses, so the hotspot moved to a new address.': 'A rede Wi-Fi mudou os endereços, então o roteador foi para um novo endereço.',
+    'The last switch was interrupted (restart or power loss) and was undone.': 'A última troca foi interrompida (reinício ou falta de energia) e foi desfeita.',
+    'The reset button returned the hotspot to its stock settings.': 'O botão de reset voltou o roteador às configurações originais.',
+    'Switch failed ({c}).': 'A troca falhou ({c}).',
+    'The previous Wi-Fi network was restored.': 'A rede Wi-Fi anterior foi restaurada.',
+    'The hotspot is back on its own internet source.': 'O roteador voltou para a própria origem de internet.',
+    'An update is being installed. Try again when it finishes.': 'Uma atualização está sendo instalada. Tente de novo quando terminar.',
+    'A switch is in progress. Try again in a moment.': 'Uma troca está em andamento. Tente de novo em instantes.',
+    'Pick a Wi-Fi network to use first.': 'Escolha antes uma rede Wi-Fi para usar.', 'Pick a Wi-Fi network to use first': 'Escolha antes uma rede Wi-Fi para usar',
+    'If the new network uses the hotspot\'s own addresses, this page moves to http://192.168.101.1/ (or the next free 192.168.10x.1) and you sign in again there. Reconnecting and opening your gateway address always works.': 'Se a nova rede usar os mesmos endereços do roteador, esta página muda para http://192.168.101.1/ (ou o próximo 192.168.10x.1 livre) e você entra de novo por lá. Reconectar e abrir o endereço do seu gateway sempre funciona.',
+    'If this page stops answering, reconnect to the hotspot and try http://192.168.100.1/ first, then http://192.168.101.1/.': 'Se esta página parar de responder, reconecte ao roteador e tente primeiro http://192.168.100.1/ e depois http://192.168.101.1/.',
+    'The Wi-Fi repeater isn\'t installed': 'O repetidor Wi-Fi não está instalado',
+    'Re-run the installer from a PC with Java to add it.': 'Rode o instalador de novo em um PC com Java para adicioná-lo.',
+    'An update is being installed': 'Uma atualização está sendo instalada', 'Changes are paused until it finishes.': 'As alterações ficam pausadas até terminar.',
+    'Uplink paused for safety': 'Rede de origem pausada por segurança',
+    'The firewall guard couldn\'t repair its rules, so it cut traffic until it can. It resumes by itself once they\'re back.': 'A proteção do firewall não conseguiu reparar as regras, então cortou o tráfego até conseguir. Ele volta sozinho quando as regras forem restauradas.',
+    'Restoring the hotspot…': 'Restaurando o roteador…', 'The last switch failed and the hotspot is coming back on its own.': 'A última troca falhou e o roteador está voltando sozinho.',
+    'The hotspot couldn\'t restore itself': 'O roteador não conseguiu se restaurar',
+    'Wi-Fi repeating stays off until you try again or restart the hotspot. If Wi-Fi doesn\'t come back, restart the hotspot with its power button.': 'A repetição de Wi-Fi fica desligada até você tentar de novo ou reiniciar o roteador. Se o Wi-Fi não voltar, reinicie o roteador pelo botão de ligar.',
+    'If Wi-Fi doesn\'t come back, restart the hotspot with its power button.': 'Se o Wi-Fi não voltar, reinicie o roteador pelo botão de ligar.',
+    'Last change': 'Última alteração', 'No internet: “{s}” isn\'t connected': 'Sem internet: “{s}” não está conectada',
+    'In Wi-Fi only, devices have no internet while the uplink is down, by design. Retrying automatically. Choose “Wi-Fi, 4G backup” to let 4G take over.': 'No modo Só Wi-Fi, os dispositivos ficam sem internet enquanto a rede de origem estiver fora, por design. Tentando de novo automaticamente. Escolha “Wi-Fi, 4G de reserva” para o 4G assumir.',
+    'Use 4G backup': 'Usar 4G de reserva', 'The hotspot\'s address is now {a}': 'O endereço do roteador agora é {a}',
+    'Open http://{a}/ and sign in again there.': 'Abra http://{a}/ e entre de novo por lá.',
+    'Wi-Fi uplink': 'Rede de origem', 'Scan again': 'Buscar de novo', 'Scan': 'Buscar redes', 'Saved, not in use': 'Salva, fora de uso', 'Channel {c}': 'Canal {c}',
+    'Uplink signal': 'Sinal da rede de origem', 'Weak signal': 'Sinal fraco',
+    'Below -70 dBm the uplink tends to drop. Move the hotspot closer to the router if you can.': 'Abaixo de -70 dBm a rede de origem tende a cair. Se puder, aproxime o roteador portátil do roteador da rede.',
+    'Gateway': 'Gateway', 'Hotspot channel': 'Canal do roteador', 'Set by uplink': 'Definido pela rede de origem', 'Forget network': 'Esquecer rede',
+    'Not connected to any Wi-Fi network. Scan to find one nearby.': 'Não conectado a nenhuma rede Wi-Fi. Busque para encontrar uma por perto.',
+    'Scanning for 2.4 GHz networks… The hotspot stays up.': 'Buscando redes de 2,4 GHz… O roteador continua no ar.',
+    'Scanning works only while a Wi-Fi uplink is in use. Enter the network name instead.': 'A busca só funciona com uma rede de origem Wi-Fi em uso. Digite o nome da rede.',
+    'Nearby networks': 'Redes por perto', '{n} found': '{n} encontradas', 'Not supported: {r}': 'Não compatível: {r}', 'Hidden network…': 'Rede oculta…',
+    '2.4 GHz': '2,4 GHz', '5 GHz': '5 GHz', 'WPA3 only': 'Só WPA3', 'Enterprise (802.1X)': 'Corporativa (802.1X)',
+    'This hotspot has one 2.4 GHz radio': 'Este roteador tem um único rádio de 2,4 GHz',
+    'While a Wi-Fi uplink is in use, your hotspot runs on the uplink\'s channel. You can\'t pick it.': 'Com uma rede de origem Wi-Fi em uso, seu roteador fica no canal dela. Não dá para escolher.',
+    'Speed is low: the radio relays every packet twice.': 'A velocidade é baixa: o rádio retransmite cada pacote duas vezes.',
+    '5 GHz, WPA3-only and enterprise networks can\'t be joined.': 'Não dá para entrar em redes de 5 GHz, só WPA3 ou corporativas.',
+    'Retrying: the repeater may resume within a minute': 'Tentando de novo: o repetidor pode voltar em até um minuto',
+    'Already connected to “{s}”': 'Já conectado a “{s}”', 'Sign in again to change the internet source.': 'Entre de novo para trocar a origem da internet.',
+    'Switching internet source…': 'Trocando a origem da internet…', 'Still switching. Check back in a minute.': 'Ainda trocando. Volte a conferir em um minuto.',
+    'Switch internet source to “{m}”?': 'Trocar a origem da internet para “{m}”?',
+    'Wi-Fi restarts for about 30 seconds. Every connected device drops off and rejoins by itself.': 'O Wi-Fi reinicia por cerca de 30 segundos. Todos os dispositivos conectados caem e voltam sozinhos.',
+    'If “{s}” drops, devices will have no internet: 4G won\'t take over.': 'Se “{s}” cair, os dispositivos ficam sem internet: o 4G não assume.',
+    'Verified: internet source is {m}': 'Confirmado: a origem da internet é {m}',
+    'Forget “{s}”?': 'Esquecer “{s}”?', 'Forget & restart Wi-Fi': 'Esquecer e reiniciar o Wi-Fi', 'Forget': 'Esquecer',
+    'The internet source goes back to 4G only. Wi-Fi restarts for about 30 seconds.': 'A origem da internet volta para Só 4G. O Wi-Fi reinicia por cerca de 30 segundos.',
+    'The saved password is deleted from the hotspot.': 'A senha salva é apagada do roteador.', 'Network forgotten': 'Rede esquecida',
+    'Open network: traffic between the hotspot and this network isn\'t encrypted. Public networks may also need a sign-in page that the hotspot can\'t complete.': 'Rede aberta: o tráfego entre o roteador e esta rede não é criptografado. Redes públicas também podem exigir uma página de login que o roteador não consegue concluir.',
+    'Password for “{s}”': 'Senha de “{s}”', '8–63 characters.': '8 a 63 caracteres.',
+    'Your hotspot will move to that network\'s channel.': 'Seu roteador vai mudar para o canal dessa rede.',
+    'Your hotspot will use channel {c} to match this network.': 'Seu roteador vai usar o canal {c}, o mesmo desta rede.',
+    'Every connected device drops off for about 30 seconds and rejoins by itself.': 'Todos os dispositivos conectados caem por cerca de 30 segundos e voltam sozinhos.',
+    'Weak signal ({d} dBm): the uplink may drop often.': 'Sinal fraco ({d} dBm): a rede de origem pode cair com frequência.',
+    'Join a hidden network': 'Entrar em uma rede oculta', 'Join “{s}”?': 'Entrar em “{s}”?', 'Join & restart Wi-Fi': 'Entrar e reiniciar o Wi-Fi',
+    'Connected to “{s}”. Internet now comes via Wi-Fi.': 'Conectado a “{s}”. A internet agora vem pelo Wi-Fi.',
+    'The hotspot\'s Wi-Fi restarts. If this device is on Wi-Fi, it rejoins by itself and this page checks on its own.': 'O Wi-Fi do roteador reinicia. Se este dispositivo estiver no Wi-Fi, ele volta sozinho e esta página confere por conta própria.'
+  };
+  /* Language codes: 'en' (keys), 'pt-BR', 'zh'. The stock UI's `language` key only knows
+     'Chinese'/'English', so pt-BR writes 'English' there and keeps the real choice in nui_lang. */
+  var TABLES = { 'pt-BR': PT, zh: ZH };
+  var HTML_LANG = { en: 'en', 'pt-BR': 'pt-BR', zh: 'zh-CN' };
+  function norm(l) {
+    l = String(l || '').toLowerCase();
+    return l.indexOf('zh') === 0 ? 'zh' : l.indexOf('pt') === 0 ? 'pt-BR' : l.indexOf('en') === 0 ? 'en' : null;
+  }
   function readLang() {
     try {
-      var l = localStorage.getItem('nui_lang'); if (l) return l;
+      var l = norm(localStorage.getItem('nui_lang')); if (l) return l;
       if (localStorage.getItem('language') === 'Chinese') return 'zh';   // stock UI setting
     } catch (e) {}
-    return (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+    return norm(navigator.language) || 'en';
   }
   var lang = readLang();
-  document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  document.documentElement.lang = HTML_LANG[lang];
+  /* A key may carry a context after '|' ('Connected|network'), for languages that need a different
+     word there (gender, number). Without its own entry it falls back to the plain key. */
   W.t = function (s, vars) {
-    var r = (lang === 'zh' && ZH[s]) || s;
+    var T = TABLES[lang] || {}, i = s.indexOf('|'), base = i > 0 ? s.slice(0, i) : s;
+    var r = T[s] || T[base] || base;
     if (vars) r = r.replace(/\{(\w+)\}/g, function (_, k) { return vars[k] != null ? vars[k] : ''; });
     return r;
   };
   W.NUI_I18N = {
     get lang() { return lang; },
+    /* BCP 47 tag for Intl / toLocale*String. */
+    get locale() { return HTML_LANG[lang]; },
+    tables: TABLES,
     set: function (l) {
-      lang = l;
-      try { localStorage.setItem('nui_lang', l); localStorage.setItem('language', l === 'zh' ? 'Chinese' : 'English'); } catch (e) {}
-      document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
+      lang = norm(l) || 'en';
+      try { localStorage.setItem('nui_lang', lang); localStorage.setItem('language', lang === 'zh' ? 'Chinese' : 'English'); } catch (e) {}
+      document.documentElement.lang = HTML_LANG[lang];
     }
   };
 })(window);

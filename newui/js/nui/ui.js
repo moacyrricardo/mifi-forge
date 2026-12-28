@@ -164,12 +164,18 @@
 
   /* ---------- formatting ---------- */
   /* Stock UI appends "KB" to the 1003 counters; units are unverified, we follow it. */
+  /* Fixed decimals in the UI language (pt-BR: decimal comma). No thousands grouping, like toFixed. */
+  U.num = function (x, digits) {
+    var v = +x;
+    try { return v.toLocaleString(U.locale(), { minimumFractionDigits: digits, maximumFractionDigits: digits, useGrouping: false }); }
+    catch (e) { return v.toFixed(digits); }
+  };
   U.fmtKB = function (kb) {
     var n = Number(kb);
     if (!isFinite(n) || n < 0) return '—';
     if (n < 1024) return Math.round(n) + ' KB';
-    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' MB';
-    return (n / 1048576).toFixed(2) + ' GB';
+    if (n < 1024 * 1024) return U.num(n / 1024, n < 10240 ? 1 : 0) + ' MB';
+    return U.num(n / 1048576, 2) + ' GB';
   };
   U.ago = function (ts) {
     if (!ts) return '';
@@ -190,10 +196,19 @@
     var day0 = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
     if (+d >= day0) return t('{n} h', { n: Math.floor(s / 3600) });
     if (+d >= day0 - 86400000) return t('Yesterday');
-    var zh = W.NUI_I18N && W.NUI_I18N.lang === 'zh';
-    if (+d >= day0 - 6 * 86400000) return d.toLocaleDateString(zh ? 'zh-CN' : 'en', { weekday: 'short' });
+    var loc = U.locale();
+    if (+d >= day0 - 6 * 86400000) return d.toLocaleDateString(loc, { weekday: 'short' });
     var o = { month: 'short', day: 'numeric' }; if (d.getFullYear() !== now.getFullYear()) o.year = 'numeric';
-    return d.toLocaleDateString(zh ? 'zh-CN' : 'en', o);
+    return d.toLocaleDateString(loc, o);
+  };
+  /* BCP 47 tag of the UI language (en, pt-BR, zh-CN) for toLocale*String. */
+  U.locale = function () { return (W.NUI_I18N && W.NUI_I18N.locale) || 'en'; };
+  /* The EN · PT · 中文 segmented control (header, More sheet; index.html has the same markup). */
+  U.langButtons = function (cur) {
+    return [['en', 'EN', ''], ['pt-BR', 'PT', 'Português (Brasil)'], ['zh', '中文', '']].map(function (l) {
+      return '<button type="button" data-l="' + l[0] + '" lang="' + (l[0] === 'zh' ? 'zh-CN' : l[0]) + '"' + (l[2] ? ' title="' + l[2] + '"' : '') +
+        ' class="' + (cur === l[0] ? 'on' : '') + '">' + l[1] + '</button>';
+    }).join('');
   };
   U.bars = function (n, of) {
     var h = '<span class="bars" aria-label="' + n + '/' + of + '">';

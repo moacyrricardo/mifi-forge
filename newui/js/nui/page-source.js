@@ -2,7 +2,9 @@
  * Design: specs/001-assets/wifi-repeater-mockup.html. Changes from the mockup (spec §5): the uplink signal is
  * prominent with a warning below -70 dBm; every switch first warns that the page may move to 192.168.10x.1;
  * after a switch the result is read from 3605 and a rollback is explained; Wi-Fi only without an uplink says
- * clients have no internet by design. The page is hidden when repeater_installed is false (app.js). */
+ * clients have no internet by design. The page is hidden when repeater_installed is false (app.js).
+ * Spec 002: without a sidecar token (or once it expires) the page asks to sign in again, like Messages; on a
+ * phone it links to Mobile network, which lost its tab to this page. */
 (function (W) {
   'use strict';
   var U = W.NUI.ui, API = W.NUI_API, NUI = W.NUI, esc = U.esc, $ = U.$, $$ = U.$$;
@@ -14,7 +16,7 @@
   };
   var WEAK_DBM = -70;   // the tests ran at -62..-75 dBm, and that range lined up with the instability
 
-  function bars(dbm) { return dbm == null ? 0 : dbm >= -55 ? 5 : dbm >= -62 ? 4 : dbm >= -70 ? 3 : dbm >= -78 ? 2 : 1; }
+  var bars = U.dbmBars;
   /* result: "code=<c> [step=N] [restored=prev|stock] [recovery=..] at=<epoch>" */
   function parseResult(s) {
     var o = {}; String(s || '').split(/\s+/).forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = kv.slice(i + 1); });
@@ -54,6 +56,25 @@
       '<div class="narrow" id="srcBody"><div class="card"><div class="empty"><span class="spin"></span></div></div></div>';
     var task = U.task(), st = null, scan = null, scanBusy = false, switching = false;
 
+    /* Phone only (CSS): the way to Mobile network now that "Internet" took its tab. */
+    function mobSub() {
+      var r = NUI.radio.data || {};
+      return [r.oper, !r.netmode || /unknown/i.test(r.netmode) ? '' : r.netmode, t('network mode, APN')].filter(Boolean).join(' · ');
+    }
+    function mobLink() {
+      return '<a class="card link-row" id="mobLink" href="#mobile"><div class="li"><div class="av">' + U.icon('signal') + '</div><div class="grow"><div class="nm">' +
+        esc(t('Mobile network details')) + '</div><div class="sub">' + esc(mobSub()) + '</div></div>' + U.icon('back', 'chev') + '</div></a>';
+    }
+    function signin() {
+      var body = $('#srcBody', view); if (!body) return;
+      st = null;
+      if ($('#srcSignin', body)) return;
+      body.innerHTML = '<div class="card narrow" id="srcSignin"><div class="alert info">' + U.icon('info') + '<div class="grow"><b>' + esc(t('Sign in again to see the internet source')) + '</b>' +
+        esc(t('Your session with the hotspot add-on ended. Sign in again to see and change the internet source.')) + '</div>' +
+        '<button class="btn sm" id="reauthBtn" type="button">' + esc(t('Sign in again')) + '</button></div></div>' + mobLink();
+      $('#reauthBtn', body).onclick = function () { NUI.logout && NUI.logout(); };
+    }
+
     function render() {
       var body = $('#srcBody', view); if (!body || !st) return;
       if (!st.repeater_installed) {
@@ -92,7 +113,7 @@
           var on = (st.mode_pending || mode) === k;
           return '<label class="opt' + (on ? ' on' : '') + '" data-mode="' + k + '"><input type="radio" name="src"' + (on ? ' checked' : '') + '><b>' + esc(t(MODE[k][0])) +
             (k === 'wifi_backup' ? ' <span class="tag">' + esc(t('Recommended')) + '</span>' : '') + '</b><small>' + esc(t(MODE[k][1])) + '</small></label>';
-        }).join('') + '</div><p class="muted small" style="margin:10px 0 0">' + esc(t('Changing the source restarts the hotspot\'s Wi-Fi for about 30 seconds.')) + '</p></section>';
+        }).join('') + '</div><p class="muted small" style="margin:10px 0 0">' + esc(t('Changing the source restarts the hotspot\'s Wi-Fi for about 30 seconds.')) + '</p></section>' + mobLink();
 
       h += '<section class="card"><h2>' + U.icon('wifi') + esc(t('Wi-Fi uplink')) + '<button type="button" class="btn ghost sm right" id="scanBtn"' + (scanBusy ? ' disabled' : '') + '>' +
         U.icon('restart') + esc(scan ? t('Scan again') : t('Scan')) + '</button></h2>';
@@ -159,10 +180,13 @@
     }
 
     function load() {
-      return API.repeater.status().then(function (r) { if (task.dead) return; st = r; if (!switching) render(); }, function (e) {
-        if (task.dead || st) return;
+      if (!API.mock && !API.sms.hasToken()) { NUI.setRepeater(null, true); signin(); return Promise.resolve(); }
+      return API.repeater.status().then(function (r) { if (task.dead) return; st = r; NUI.setRepeater(r); if (!switching) render(); }, function (e) {
+        if (task.dead) return;
+        if (e && e.expired) { NUI.setRepeater(null, true); signin(); return; }
+        if (st) return;
         var body = $('#srcBody', view);
-        body.innerHTML = '<div class="card"><div class="empty">' + U.icon('clock') + ' ' + esc(e.expired ? t('Sign in again to change the internet source.') : t('Hotspot not responding')) + '</div></div>';
+        body.innerHTML = '<div class="card"><div class="empty">' + U.icon('clock') + ' ' + esc(t('Hotspot not responding')) + '</div></div>';
       });
     }
     function startScan() {
@@ -182,7 +206,7 @@
           API.repeater.status().then(function (r) {
             misses = 0;
             if (r.mode_pending) return later();
-            st = r; switching = false; U.busy.hide();
+            st = r; switching = false; U.busy.hide(); NUI.setRepeater(r);
             var res = parseResult(r.result);
             if (res.code === 'ok') U.toast(okMsg);
             else U.toast(explain(res), { bad: true });
@@ -250,8 +274,9 @@
       });
     }
 
+    var offRadio = NUI.onRadio(function () { var s = $('#mobLink .sub', view); if (s) s.textContent = mobSub(); });
     load();
     var iv = setInterval(function () { if (!switching) load(); }, 15000);
-    return function () { task.cancel(); clearInterval(iv); if (switching) U.busy.hide(); };
+    return function () { task.cancel(); clearInterval(iv); offRadio(); if (switching) U.busy.hide(); };
   };
 })(window);

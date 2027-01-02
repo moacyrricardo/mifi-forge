@@ -249,7 +249,7 @@
     // added with pt-BR: strings that were missing in 中文 (Messages, Internet source, battery health)
     'Messages': '短信', 'Internet source': '上网来源', 'Connected|devices tab': '已连接', 'Connected|network': '已连接', 'Not connected|network': '未连接', 'Saved|network': '已保存',
     'Access control didn\'t come back': '访问控制未恢复', 'Internet via Wi-Fi · {s}': '通过 Wi-Fi 上网 · {s}',
-    'No internet: Wi-Fi uplink down (Wi-Fi only)': '无法上网：上游 Wi-Fi 已断开（仅 Wi-Fi）', 'Internet via 4G': '通过 4G 上网',
+    'No internet: Wi-Fi uplink down (Wi-Fi only)': '无法上网：上游 Wi-Fi 已断开（仅 Wi-Fi）', 'Wi-Fi uplink down, reconnecting…': '上游 Wi-Fi 已断开，正在重新连接…', 'Internet via 4G': '通过 4G 上网',
     'Wi-Fi, 4G backup': 'Wi-Fi，4G 备用', 'Wi-Fi only': '仅 Wi-Fi', 'Checking SIM…': '正在检查 SIM 卡…', 'none': '无', 'APN': 'APN',
     'PAP': 'PAP', 'CHAP': 'CHAP', 'CHAP/PAP': 'CHAP/PAP',
     'New message': '新短信', 'No SIM card inserted': '未插入 SIM 卡', 'conversations': '个会话', 'SMS on the inserted SIM': '当前 SIM 卡上的短信',
@@ -328,7 +328,24 @@
     'One radio serves both the uplink and this hotspot, so they share a channel. Change it on that network\'s router, or switch to 4G only on the Internet source page.': '上游和本热点共用一个射频，因此使用同一信道。请在该网络的路由器上修改，或在“上网来源”页面切换为“仅 4G”。',
     'OK': '确定', 'WPA2 · TKIP': 'WPA2 · TKIP', 'WPA · AES': 'WPA · AES', 'WPA · TKIP': 'WPA · TKIP',
     '5 GHz': '5 GHz', 'WPA3 only': '仅 WPA3', 'Enterprise (802.1X)': '企业级 (802.1X)',
-    'Overheat': '过热', 'Dead': '失效', 'Over voltage': '过压', 'Cold': '过冷', 'Unknown': '未知', 'Unspecified failure': '未知故障'
+    'Overheat': '过热', 'Dead': '失效', 'Over voltage': '过压', 'Cold': '过冷', 'Unknown': '未知', 'Unspecified failure': '未知故障',
+    // spec 002: Internet source reachability, Overview card, header Wi-Fi pill
+    'Internet': '上网',
+    'Mobile network details': '移动网络详情',
+    'network mode, APN': '网络模式、APN',
+    'Sign in again to see the internet source': '请重新登录以查看上网来源',
+    'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': '与热点扩展的会话已结束。请重新登录以查看和更改上网来源。',
+    'Sign in again': '重新登录',
+    'Internet via Wi-Fi': '通过 Wi-Fi 上网',
+    '(shared)': '（共用）',
+    'Use a Wi-Fi network instead →': '改用 Wi-Fi 网络 →',
+    'Reconnected {t}': '{t}已重新连接',
+    'Switched to 4G {t}': '{t}已切换到 4G',
+    'Reconnect failed {t}': '{t}重连失败',
+    'just now': '刚刚',
+    '{n} min ago': '{n} 分钟前',
+    '{n} h ago': '{n} 小时前',
+    '{n} d ago': '{n} 天前'
   };
   /* Português (Brasil). "Hotspot" is "roteador" (what people call a MiFi here); "uplink" is
      "rede de origem" (where the internet comes from in repeater mode). */
@@ -360,7 +377,7 @@
     '{n} of 4 bars': '{n} de 4 barras', 'Low': 'Baixa', 'Hotspot address': 'Endereço do roteador',
     '{n} of {m} connected': '{n} de {m} conectados',
     'Internet via 4G': 'Internet via 4G', 'Internet via Wi-Fi · {s}': 'Internet via Wi-Fi · {s}',
-    'No internet: Wi-Fi uplink down (Wi-Fi only)': 'Sem internet: rede de origem fora do ar (só Wi-Fi)',
+    'No internet: Wi-Fi uplink down (Wi-Fi only)': 'Sem internet: rede de origem fora do ar (só Wi-Fi)', 'Wi-Fi uplink down, reconnecting…': 'Rede de origem fora do ar, reconectando…',
     'You\'re using the default admin password': 'Você está usando a senha de administrador padrão',
     'Anyone on your Wi-Fi could sign in here. Change it now.': 'Qualquer pessoa no seu Wi-Fi pode entrar aqui. Troque agora.',
     'Change': 'Alterar',
@@ -606,7 +623,24 @@
     'Weak signal ({d} dBm): the uplink may drop often.': 'Sinal fraco ({d} dBm): a rede de origem pode cair com frequência.',
     'Join a hidden network': 'Entrar em uma rede oculta', 'Join “{s}”?': 'Entrar em “{s}”?', 'Join & restart Wi-Fi': 'Entrar e reiniciar o Wi-Fi',
     'Connected to “{s}”. Internet now comes via Wi-Fi.': 'Conectado a “{s}”. A internet agora vem pelo Wi-Fi.',
-    'The hotspot\'s Wi-Fi restarts. If this device is on Wi-Fi, it rejoins by itself and this page checks on its own.': 'O Wi-Fi do roteador reinicia. Se este dispositivo estiver no Wi-Fi, ele volta sozinho e esta página confere por conta própria.'
+    'The hotspot\'s Wi-Fi restarts. If this device is on Wi-Fi, it rejoins by itself and this page checks on its own.': 'O Wi-Fi do roteador reinicia. Se este dispositivo estiver no Wi-Fi, ele volta sozinho e esta página confere por conta própria.',
+    // spec 002: Internet source reachability, Overview card, header Wi-Fi pill
+    'Internet': 'Internet',
+    'Mobile network details': 'Detalhes da rede móvel',
+    'network mode, APN': 'modo de rede, APN',
+    'Sign in again to see the internet source': 'Entre de novo para ver a origem da internet',
+    'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': 'Sua sessão com o complemento do roteador terminou. Entre de novo para ver e trocar a origem da internet.',
+    'Sign in again': 'Entrar de novo',
+    'Internet via Wi-Fi': 'Internet via Wi-Fi',
+    '(shared)': '(compartilhado)',
+    'Use a Wi-Fi network instead →': 'Usar uma rede Wi-Fi →',
+    'Reconnected {t}': 'Reconectado {t}',
+    'Switched to 4G {t}': 'Passou para o 4G {t}',
+    'Reconnect failed {t}': 'Falha ao reconectar {t}',
+    'just now': 'agora mesmo',
+    '{n} min ago': 'há {n} min',
+    '{n} h ago': 'há {n} h',
+    '{n} d ago': 'há {n} dias'
   };
   /* Language codes: 'en' (keys), 'pt-BR', 'zh'. The stock UI's `language` key only knows
      'Chinese'/'English', so pt-BR writes 'English' there and keeps the real choice in nui_lang. */

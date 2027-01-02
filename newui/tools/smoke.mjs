@@ -395,7 +395,7 @@ await step('Internet source: hidden when the repeater is not installed', async (
   await js('sessionStorage.removeItem("nui_mock_rep");true'); await sleep(1500);
   if (await js('!!document.querySelector(\'#side [data-r="uplink"]\')')) throw new Error('nav shows Internet source');
   await js('location.hash="home"'); await sleep(800);
-  if (await js('!!document.querySelector("#srcStrip")')) throw new Error('source strip shown without the repeater');
+  if (await js('!!document.querySelector("#src4g,#srcSignin") || document.querySelector("#srcCard").style.display!=="none"')) throw new Error('internet source shown without the repeater');
 });
 await step('Internet source: nav entry, three modes, scan marks unsupported networks', async () => {
   await login('normal'); await js('sessionStorage.removeItem("nui_mock_rep");true'); await js('NUI.pollRepeater()');
@@ -441,7 +441,7 @@ await step('Internet source: correct password connects; signal, uplink details, 
   await shot('uplink-connected-1280');
   await js('NUI.pollRepeater()'); await js('location.hash="wifi"');
   await until('!!document.querySelector("#chLocked")', 6000, 'Wi-Fi page: channel set by uplink');
-  await js('location.hash="home"'); await until(`!!document.querySelector('#srcStrip') && ${has('Internet via Wi-Fi · HomeNet')}`, 6000, 'home source strip');
+  await js('location.hash="home"'); await until(`document.querySelector('#srcCard').style.display!=='none' && ${has('Internet via Wi-Fi')} && document.querySelector('#srcCard .ssid').textContent.indexOf('HomeNet')===0`, 6000, 'home source card');
 });
 await step('Internet source: weak uplink signal warns below -70 dBm', async () => {
   await js('location.hash="uplink"'); await until('!!document.querySelector("#scanBtn")', 6000);
@@ -468,6 +468,164 @@ await step('Internet source: no horizontal scroll at 320px', async () => {
   const w = await js('document.documentElement.scrollWidth'); if (w > 320) throw new Error('scrollWidth ' + w);
   await shot('p320-uplink'); await size(1280, 900);
 });
+/* ---------------- spec 002: Internet source reachability, Overview card, header Wi-Fi pill ---------------- */
+const scn = async (s) => { await js(`sessionStorage.setItem('nui_mock', ${JSON.stringify(s)});sessionStorage.removeItem('nui_mock_rep');location.reload();true`); await sleep(1500); };
+// Fresh sign-in on a scenario with fresh repeater mock state, then one 3605 poll.
+const login2 = async (s) => { await login(s); await js('sessionStorage.removeItem("nui_mock_rep");true'); await js('NUI.pollRepeater()'); };
+const visible = (sel) => `(function(){var e=document.querySelector(${JSON.stringify(sel)});return !!e&&e.getClientRects().length>0})()`;
+await step('spec 002: Internet source stays in the menu with no sidecar token (remembered "installed")', async () => {
+  await size(1280, 900); await login2('normal');
+  await until('!!document.querySelector(\'#side [data-r="uplink"]\')', 6000, 'nav entry');
+  if ((await js('localStorage.getItem("nui_rep_installed")')) !== '1') throw new Error('installed flag not remembered');
+  await scn('expired');
+  await until('NUI.repSignin===true', 6000, 'sign-in needed after 3605 auth_required');
+  if (!(await js('!!document.querySelector(\'#side [data-r="uplink"]\')'))) throw new Error('nav entry gone without a token');
+});
+await step('spec 002: Overview asks to sign in again to see the internet source', async () => {
+  await js('location.hash="home"'); await until('!!document.querySelector("#srcSignin")', 6000, 'Overview sign-in prompt');
+  if (!(await js(has('Sign in again to see the internet source')))) throw new Error('prompt text');
+  if (await js(visible('#srcCard'))) throw new Error('card shown without 3605');
+  await shot('spec002-home-expired-1280');
+});
+await step('spec 002: Internet source without a token shows a "Sign in again" card that signs out to sign-in', async () => {
+  await js('location.hash="uplink"'); await until('!!document.querySelector("#srcSignin #reauthBtn")', 6000, 'sign-in card');
+  if (await js('!!document.querySelector("[data-mode]")')) throw new Error('mode picker shown without a token');
+  await shot('spec002-uplink-expired-1280');
+  await size(375, 800); await sleep(300);
+  if (!(await js(visible('#srcSignin ~ #mobLink')))) throw new Error('no Mobile network link under the sign-in card');
+  await shot('spec002-uplink-expired-375');
+  await click('#reauthBtn'); await until('location.pathname.endsWith("index.html")', 5000, 'back to sign-in');
+  await size(1280, 900);
+});
+await step('spec 002: without a remembered flag, no token hides the entry (Known Gap)', async () => {
+  await login('expired'); await sleep(1200);
+  if (await js('!!document.querySelector(\'#side [data-r="uplink"]\')')) throw new Error('entry shown with nothing remembered');
+  if (await js('!!document.querySelector("#srcSignin")')) throw new Error('prompt shown with nothing remembered');
+});
+await step('spec 002: phone tab "Internet" lands on Internet source; Mobile network details link; More starts with Mobile network', async () => {
+  await login2('normal'); await size(375, 800);
+  await until('!!document.querySelector(\'#tabbar [data-r="uplink"]\')', 6000, 'Internet tab');
+  const tabs = await js(`[].map.call(document.querySelectorAll('#tabbar button'),function(b){return b.innerText.trim()}).join('|')`);
+  if (tabs !== 'Overview|Internet|Wi-Fi|Devices|More') throw new Error('tabs ' + tabs);
+  await click('#tabbar [data-r="uplink"]'); await until('location.hash==="#uplink"', 3000);
+  await until(visible('#mobLink'), 6000, 'Mobile network details link');
+  const sub = await js('document.querySelector("#mobLink").getAttribute("href")+"|"+document.querySelector("#mobLink .sub").textContent');
+  if (sub !== '#mobile|Demo Mobile · LTE · network mode, APN') throw new Error('link ' + sub);
+  if (!(await js('document.querySelector(\'#tabbar [data-r="uplink"]\').classList.contains("on")'))) throw new Error('Internet tab not marked');
+  await shot('spec002-uplink-tab-375');
+  await click('#moreBtn'); await sleep(300);
+  const first = await js('document.querySelector(".sheet .nav-item").getAttribute("href")');
+  if (first !== '#mobile') throw new Error('More starts with ' + first);
+  if (await js('!!document.querySelector(\'.sheet [href="#uplink"]\')')) throw new Error('Internet source listed twice');
+  await shot('spec002-more-375');
+  await click('.sheet [href="#mobile"]'); await until('location.hash==="#mobile"', 3000);
+  await size(1280, 900); await js('location.hash="uplink"'); await until('!!document.querySelector("[data-mode]")', 6000);
+  if (await js(visible('#mobLink'))) throw new Error('Mobile network link shown on desktop');
+});
+await step('spec 002: without the repeater the phone tab stays "Network"', async () => {
+  await login('norepeater'); await size(375, 800); await sleep(1200);
+  if (!(await js('!!document.querySelector(\'#tabbar [data-r="mobile"]\') && !document.querySelector(\'#tabbar [data-r="uplink"]\')'))) throw new Error('tab bar');
+  if ((await js('localStorage.getItem("nui_rep_installed")')) !== '0') throw new Error('not-installed not remembered');
+  await size(1280, 900);
+});
+await step('spec 002: Overview compact card while repeating (SSID, mode, signal, IP, shared channel, last watchdog event)', async () => {
+  await size(1280, 900); await login2('repeating');
+  await until(visible('#srcCard'), 6000, 'compact card');
+  const c = await js(`(function(){var c=document.querySelector('#srcCard'),x=function(s){return c.querySelector(s).textContent.replace(/\\s+/g,' ').trim()};
+    return [x('h2'), x('.ssid'), x('#srcSig'), x('#srcIp'), x('#srcCh'), x('#srcEv'), c.querySelector('h2 a').getAttribute('href')].join('|')})()`);
+  if (c !== 'Internet via Wi-FiChange|HomeNet Wi-Fi, 4G backup|-58 dBm|IP192.168.1.57|Channel 6 (shared)|Reconnected 2 h ago|#uplink') throw new Error('card ' + JSON.stringify(c));
+  if ((await js('document.querySelectorAll("#srcSig .bars i.on").length')) !== 4) throw new Error('-58 dBm should be 4 bars');
+  if (await js('!!document.querySelector("#src4g,#srcSignin")')) throw new Error('slim line next to the card');
+  await shot('spec002-home-repeating-1280');
+});
+await step('spec 002: watchdog event left out when empty or unparseable', async () => {
+  await repState({ wdAt: 'garbage' }); await js('NUI.pollRepeater()'); await sleep(5600);
+  if (await js('!!document.querySelector("#srcEv")')) throw new Error('unparseable event shown');
+});
+await step('spec 002: Wi-Fi only with the uplink down keeps the "no internet" wording in the card', async () => {
+  await repState({ mode: 'wifi', down: true, wdAt: 0 }); await js('NUI.pollRepeater()');
+  await until(`document.querySelector('#srcCard h2') && document.querySelector('#srcCard h2').innerText.indexOf('No internet: Wi-Fi uplink down (Wi-Fi only)')>=0`, 7000, 'down wording');
+  if (!(await js(`document.querySelector('#srcCard .ssid').innerText.indexOf('Wi-Fi only')>=0`))) throw new Error('mode chip');
+  await shot('spec002-home-wifionly-down-1280');
+  await repState({ mode: 'wifi_backup', down: false });
+});
+await step('spec 002: 4G only shows the slim "Use a Wi-Fi network instead" line', async () => {
+  await login2('normal');
+  await until('!!document.querySelector("#src4g")', 7000, '4G line');
+  const l = await js('document.querySelector("#src4g").innerText.replace(/\\s+/g," ")+"|"+document.querySelector("#src4g a").getAttribute("href")');
+  if (!/^Internet via 4G .*Use a Wi-Fi network instead →\|#uplink$/.test(l)) throw new Error(l);
+  if (await js(visible('#srcCard'))) throw new Error('card on 4G only');
+  await shot('spec002-home-4g-1280');
+});
+await step('spec 002: header Wi-Fi pill before the LTE pill, Online while repeating; Hotspot card shows the uplink IP', async () => {
+  await size(1280, 900); await login2('repeating');
+  await until('!!document.querySelector("#upPill")', 7000, 'Wi-Fi pill');
+  const p = await js(`[].map.call(document.querySelectorAll('#pills .pill'),function(e){return e.innerText.replace(/\\s+/g,' ').trim()}).join('|')`);
+  if (!/^Wi-Fi · HomeNet\|LTE\|Demo Mobile\|Online\|/.test(p)) throw new Error('pills ' + p);
+  if ((await js('document.querySelectorAll("#upPill .bars i.on").length')) !== 4) throw new Error('pill bars');
+  const ip = await js(`(function(){var d=[].filter.call(document.querySelectorAll('#hotCard dt'),function(e){return e.textContent==='Internet IP'})[0];return d.nextElementSibling.textContent})()`);
+  if (ip !== '192.168.1.57') throw new Error('Internet IP ' + ip);
+  await shot('spec002-header-repeating-1280');
+});
+await step('spec 002: Online follows Wi-Fi even when 4G data is disconnected; back on 4G it follows 4G again', async () => {
+  await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));s.radio.netstatus='Disconnected';s.wan.IP='';sessionStorage.setItem('nui_mock_state',JSON.stringify(s));return true})()`);
+  // PR #9 review N1: wait for a fresh radio sample that really says Disconnected, else the check passes on
+  // the previous (Connected) sample even with 4G-only logic.
+  await until(`NUI.radio.data && String(NUI.radio.data.netstatus).toLowerCase()==='disconnected'`, 9000, 'radio sample Disconnected');
+  await sleep(300);
+  await until(`document.querySelector('#pills .pill.ok') && document.querySelector('#pills .pill.ok').innerText.trim()==='Online'`, 8000, 'Online with 4G disconnected');
+  await size(390, 844); await sleep(300);
+  const ph = await js(`document.querySelector('#upPill').innerText.trim()+'|'+(document.querySelector('#upPill').getBoundingClientRect().right<=document.querySelector('#pills').getBoundingClientRect().right)`);
+  if (ph !== 'Wi-Fi|true') throw new Error('phone pill ' + ph);
+  await shot('spec002-header-repeating-390');
+  await size(1280, 900);
+  await repState({ mode: '4g' }); await js('NUI.pollRepeater()');
+  await until(`!document.querySelector('#upPill') && ${has('Offline')}`, 8000, 'Offline on 4G with data disconnected');
+  const ip = await js(`(function(){var d=[].filter.call(document.querySelectorAll('#hotCard dt'),function(e){return e.textContent==='Internet IP'})[0];return d.nextElementSibling.textContent})()`);
+  if (ip !== '—') throw new Error('Internet IP on 4G without data ' + ip);
+});
+await step('spec 002: uplink down with 4G up: Offline and no Internet IP (Wi-Fi only); backup retries say "reconnecting" and keep the mode chip', async () => {
+  // PR #9 review N4 and N5
+  await size(1280, 900); await login2('repeating');
+  await until('!!document.querySelector("#upPill")', 7000, 'Wi-Fi pill');
+  const ipOf = `(function(){var d=[].filter.call(document.querySelectorAll('#hotCard dt'),function(e){return e.textContent==='Internet IP'})[0];return d.nextElementSibling.textContent})()`;
+  await repState({ mode: 'wifi', active: 'none' }); await js('NUI.pollRepeater()');
+  await until(`!document.querySelector('#upPill') && ${has('Offline')} && !document.querySelector('#pills .pill.ok')`, 8000, 'Offline in Wi-Fi only with the uplink down while 4G is connected');
+  const ip = await js(ipOf);
+  if (ip !== '—') throw new Error('Internet IP in Wi-Fi only with the uplink down ' + ip);
+  if (!/No internet: Wi-Fi uplink down \(Wi-Fi only\)/.test(await js('document.querySelector("#srcCard").innerText'))) throw new Error('Wi-Fi only down title');
+  await repState({ mode: 'wifi_backup', active: 'none' }); await js('NUI.pollRepeater()');
+  await until(`/Wi-Fi uplink down, reconnecting/.test(document.querySelector('#srcCard').innerText)`, 8000, 'backup retry title');
+  const card = await js('document.querySelector("#srcCard").innerText.replace(/\\s+/g," ")');
+  if (/Wi-Fi only/.test(card) || !/Wi-Fi, 4G backup/.test(card)) throw new Error('backup retry card ' + card);
+  if (!(await js(has('Offline')))) throw new Error('Offline during backup retries');
+  await repState({ active: null }); await js('NUI.pollRepeater()');
+  await shot('spec002-uplink-down-1280');
+});
+await step('spec 002: no horizontal scroll or cut tab labels at 320 px in EN, PT and 中文 (repeating, 4G only, expired)', async () => {
+  const bad = [];
+  for (const sc of ['repeating', 'normal', 'expired']) {
+    await login2(sc === 'expired' ? 'normal' : sc);
+    if (sc === 'expired') await scn('expired');
+    for (const l of ['en', 'pt-BR', 'zh']) {
+      await js(`localStorage.setItem("nui_lang","${l}");location.hash="home";location.reload();true`); await sleep(1500); await size(320, 700);
+      await js('NUI.pollRepeater()');
+      for (const p of ['home', 'uplink']) {
+        await js(`location.hash="${p}"`); await sleep(1300);
+        const w = await js('document.documentElement.scrollWidth');
+        if (w > 320) bad.push(`${sc}/${l}/${p}=${w}`);
+        const cut = await js(`[].filter.call(document.querySelectorAll('#tabbar button span'),function(s){return s.scrollWidth>s.clientWidth+1}).map(function(s){return s.textContent}).join()`);
+        if (cut) bad.push(`${sc}/${l}/${p}: tab label cut: ${cut}`);
+        const clip = await js(`(function(){var b=document.querySelector('#pills').getBoundingClientRect().right;return [].filter.call(document.querySelectorAll('#pills .pill'),function(e){return e.getBoundingClientRect().right>b+0.5}).length})()`);
+        if (clip) bad.push(`${sc}/${l}/${p}: ${clip} header pill(s) clipped`);
+        await shot(`spec002-p320-${sc}-${l}-${p}`);
+      }
+    }
+  }
+  await js('localStorage.removeItem("nui_lang");true'); await size(1280, 900);
+  if (bad.length) throw new Error(bad.join(', '));
+});
+
 await step('api.js: every possible LAN address counts as the device', async () => {
   const r = await js(`['192.168.100.1','192.168.101.1','192.168.104.1','192.168.110.1','192.168.111.1','192.168.99.1','10.0.0.1','127.0.0.1'].map(function(h){return NUI_API.isDeviceHost(h)}).join()`);
   if (r !== 'true,true,true,true,false,false,false,false') throw new Error(r);

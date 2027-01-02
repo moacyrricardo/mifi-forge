@@ -215,6 +215,14 @@
     for (var i = 1; i <= of; i++) h += '<i class="' + (i <= n ? 'on' : '') + '"></i>';
     return h + '</span>';
   };
+  /* Wi-Fi uplink signal (dBm) → 0–5 bars, for the Internet source page and the header Wi-Fi pill.
+     ≥ -55 → 5, ≥ -62 → 4, ≥ -70 → 3, ≥ -78 → 2, weaker → 1, unknown → 0. -70 is where the MF800's
+     uplink started to drop in the spec 001 tests (the page's weak-signal warning), so 3 bars and up is "fine". */
+  U.dbmBars = function (dbm) {
+    if (dbm == null || dbm === '' || !isFinite(+dbm)) return 0;
+    dbm = +dbm;
+    return dbm >= -55 ? 5 : dbm >= -62 ? 4 : dbm >= -70 ? 3 : dbm >= -78 ? 2 : 1;
+  };
   U.simState = function (s) {
     var v = String(s || '').toLowerCase();
     if (v === 'ready') return { key: 'ready', label: t('Ready'), ok: true };

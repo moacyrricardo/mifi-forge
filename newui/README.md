@@ -138,6 +138,7 @@ Mock mode always shows a yellow **DEMO data** bar with a scenario picker. Mock s
 | `stale` | works for 15 s, then the hotspot stops answering |
 | `norepeater` | the Wi-Fi repeater isn't installed (3605 `repeater_installed:false`) |
 | `expired` | the sidecar session ended: Messages, Battery and Internet source ask you to sign in again |
+| `repeating` | the Wi-Fi repeater is on: "HomeNet" in Wi-Fi, 4G backup (Overview card, header Wi-Fi pill) |
 
 Mock writes persist for the tab (sessionStorage). Wi-Fi saves, restart and reset simulate the
 hotspot dropping off the network for a few seconds.

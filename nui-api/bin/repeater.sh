@@ -313,26 +313,31 @@ rules_cs_body() {
         else
           last=$(bb awk -v c="$c" '$1==c {print $2}' "$RUN/guard.seen" 2>/dev/null)
           chain_build "$t" "$c"
-          chain_ok "$t" "$c" || { : > "$RUN/.gbad.$$"; log "guard: rebuilding $c did not verify"; continue; }
+          # Only the security groups (upstream boundary, cellular block) can make the guard fail closed.
+          # Session chains (forwarding, NAT) are connectivity: the watchdog's job, not a security failure.
+          chain_ok "$t" "$c" || { case "$g" in boundary|nocell) : > "$RUN/.gbad.$$" ;; esac; log "guard: rebuilding $c did not verify"; continue; }
           log "guard: re-added $c (last seen ${last:-never}, repaired $(bb date +%s))"
           wr "$RUN/guard.last" "chain=$c last_seen=${last:-0} repaired=$(bb date +%s)"
           printf '%s %s\n' "$c" "$(bb date +%s)" >> "$RUN/.seen.$$"
         fi
       done
-      # ip rules and table-100 routes: a repair is logged (and the pass counts as complete) only once
-      # it verifies (S5)
+      # ip rules and table-100 routes: a repair is logged only once it verifies (S5). A repair that
+      # can't verify is connectivity, not security, so it never counts toward failing closed: on the
+      # MF800 a brief uplink hiccup removed the routes, the re-add couldn't verify, the guard failed
+      # closed and took wlan1 down, which made the routes impossible to add, so it never lifted and
+      # the watchdog fell back to 4G every few minutes (observed 2027-01-01).
       bb awk '$2=="iprule" {print}' "$WANT" | while read -r _ _ pref sel; do
         iprule_ok "$pref" $sel && continue
         iprule_set "$pref" $sel
         if iprule_ok "$pref" $sel; then
           log "guard: re-added ip rule $pref ($sel)"; wr "$RUN/guard.last" "chain=iprule$pref last_seen=0 repaired=$(bb date +%s)"
-        else log "guard: re-adding ip rule $pref did not verify"; : > "$RUN/.gbad.$$"; fi
+        else log "guard: re-adding ip rule $pref did not verify (connectivity; the watchdog handles it)"; fi
       done
       bb awk '$2=="route" {print}' "$WANT" | while read -r _ _ spec; do
         route_ok $spec && continue
         "$IP" route replace $spec table 100 2>/dev/null
         if route_ok $spec; then log "guard: re-added table-100 route: $(echo $spec | bb awk '{print $1, $2}')"
-        else log "guard: re-adding table-100 route $(echo $spec | bb awk '{print $1, $2}') did not verify"; : > "$RUN/.gbad.$$"; fi
+        else log "guard: re-adding table-100 route $(echo $spec | bb awk '{print $1, $2}') did not verify (connectivity; the watchdog handles it)"; fi
       done
       [ -f "$RUN/.seen.$$" ] && { bb chmod 600 "$RUN/.seen.$$"; bb mv -f "$RUN/.seen.$$" "$RUN/guard.seen"; }
       [ -f "$RUN/.gbad.$$" ] && { del "$RUN/.gbad.$$"; return 1; } ;;   # a repair that didn't verify: pass incomplete

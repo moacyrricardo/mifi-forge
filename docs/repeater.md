@@ -67,8 +67,10 @@ release when they're attached to it. Otherwise `install.sh` builds them with
 
 ## Join a network
 
-Open the UI at **http://192.168.100.1/** and sign in. **Internet source** is in the side menu on a
-laptop, and under **More** on a phone. (If it's missing, see [Troubleshooting](#troubleshooting).)
+Open the UI at **http://192.168.100.1/** and sign in. **Internet source** is the **Internet** tab on
+a phone (its **Mobile network details** row, or the top of **More**, opens the 4G page), and in the side
+menu on a laptop. The Overview's *Use a Wi-Fi network instead →* link goes there too. (If it's
+missing, see [Troubleshooting](#troubleshooting).)
 
 1. **First time:** tap **Scan**. Scanning only works while a Wi-Fi uplink is in use, so the first time
    it says so: tap **Hidden network…** and type the network's name (SSID) and password.
@@ -76,7 +78,10 @@ laptop, and under **More** on a phone. (If it's missing, see [Troubleshooting](#
 2. Tap **Join & restart Wi-Fi**. The hotspot's Wi-Fi restarts for about 30 seconds; every connected
    device drops off and rejoins by itself. Joining from *4G only* selects *Wi-Fi, 4G backup*.
 3. Reconnect if your device didn't on its own, and reopen the page. A toast says *Connected to
-   "HomeNet". Internet now comes via Wi-Fi.*; the Overview shows *Internet via Wi-Fi · HomeNet*.
+   "HomeNet". Internet now comes via Wi-Fi.*; the Overview shows an *Internet via Wi-Fi* card for HomeNet (mode, signal and dBm, uplink IP, shared
+channel, last reconnect, and a **Change** button), the header shows a **Wi-Fi** pill in front of the
+LTE one, and *Online* now follows the Wi-Fi uplink. The Hotspot card's *Internet IP* is the uplink's
+address.
 
 If the switch fails, the hotspot goes back to where it was (the previous network, or 4G) and the page
 explains why under **Last change** (see [result codes](#last-change-result-codes)).
@@ -182,6 +187,7 @@ back on its own internet source." Busy answers while you tap: *A switch is in pr
 
 | Symptom | Fix |
 |---|---|
+| Internet source shows "Sign in again" | Your add-on session ended (the hotspot restarted, or 12 h passed). Sign out and back in; the entry stays in the menu meanwhile. |
 | No **Internet source** page | The repeater isn't installed, or the hotspot was set up before v0.2.0's install record existed. Re-run `./install.sh` once from a PC with JDK 17+, openssl and python3, and read its `Wi-Fi repeater:` line. |
 | The phone says "connected, no internet" after a switch | Forget the hotspot on the phone and join it again (same name and password). Phones sometimes keep a stale "no internet" verdict across the 30 s restart. In *Wi-Fi only*, also check the page: no uplink means no internet by design. |
 | Slow | Speed follows the uplink signal. Check *Uplink signal* on the page; move the hotspot nearer the router, or away from a crowded channel. |

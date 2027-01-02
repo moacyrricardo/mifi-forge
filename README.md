@@ -3,8 +3,8 @@
 **A better web UI and real controls for cheap Qualcomm MSM8916 4G MiFi hotspots**, the MF800 /
 UZ801 / UFI001C / UF896 / H807 family, on their **stock Android 4.4 firmware**. It's built for
 phones, and it adds what the stock panel lacks: managing connected devices, SMS, and a real battery
-page. New in v0.2.0: a **Wi-Fi repeater**, so the hotspot can share an existing Wi-Fi network instead
-of (or as well as) 4G. **Nothing is flashed, and one command undoes it.**
+page. It also has a **Wi-Fi repeater** (since v0.2.0), so the hotspot can share an existing Wi-Fi network
+instead of (or as well as) 4G; since v0.3.0 the Overview and the header show which one is in use. **Nothing is flashed, and one command undoes it.**
 
 **Site:** [moacyrricardo.github.io/mifi-forge](https://moacyrricardo.github.io/mifi-forge/)
 ([Português (Brasil)](https://moacyrricardo.github.io/mifi-forge/pt-br/) ·
@@ -116,8 +116,10 @@ the patched vendor app (only if it's ours), deletes `/data/local/nui`, and reboo
 
 ### Using the repeater
 
-Open **Internet source** (side menu on a laptop, **More** on a phone). The full guide, with every
-status message, is [`docs/repeater.md`](docs/repeater.md).
+Open **Internet source**: the **Internet** tab on a phone (Mobile network moved to the top of
+**More**), the side menu on a laptop. While repeating, the Overview shows an *Internet via Wi-Fi*
+card (network, signal, uplink IP, channel, last reconnect) and the header adds a **Wi-Fi** pill in front
+of the LTE one. The full guide, with every status message, is [`docs/repeater.md`](docs/repeater.md).
 
 - **Join a network:** the first time, tap **Scan**, then **Hidden network…**, and type the network's
   name and password (scanning works only once an uplink is in use; after that, **Scan again** lists
@@ -144,6 +146,7 @@ status message, is [`docs/repeater.md`](docs/repeater.md).
 | Messages/Battery/blocking say "Sign in again" | Your add-on session ended (the hotspot restarted, or it's been 12 h). Sign out and back in. |
 | Incoming SMS never appear | Reboot once after installing (`adb reboot`): Android reads the SMS switch at boot. |
 | A device has no internet | Check Connected devices: it may be blocked, or the hotspot may be in allow-list mode. If the hotspot itself is offline, the Overview shows it. |
+| Internet source says "Sign in again" | Your add-on session ended (reboot, or 12 h): sign out and back in. |
 | No **Internet source** page | Re-run `./install.sh` once, from a computer with a JDK 17+, `openssl` and `python3`, and check its `Wi-Fi repeater:` line. |
 | Repeating, but the phone says "no internet" | Forget the hotspot on the phone and join it again. In *Wi-Fi only*, check the page: no uplink means no internet by design. |
 | Repeating, but slow | Speed follows the uplink signal: check *Uplink signal* on Internet source and move the hotspot nearer the router. |

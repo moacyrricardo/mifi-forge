@@ -12,6 +12,7 @@
  *   stale     everything works for 15 s, then the hotspot stops answering
  *   norepeater  the Wi-Fi repeater isn't installed (3605 repeater_installed:false)
  *   expired   the sidecar session ended (reboot or 12 h): every 3000+ call answers auth_required
+ *   repeating the Wi-Fi repeater is on: "HomeNet" in "Wi-Fi, 4G backup", last watchdog event 2 h ago
  *
  * Wi-Fi repeater (3601–3605): starts on "4G only" with nothing saved. In the scan list, "HomeNet"
  * joins with the password "correct-horse" (anything else: wrong password, rolled back), "Cafe-Free"
@@ -20,7 +21,7 @@
 (function (W) {
   'use strict';
   var K = 'nui_mock_state';
-  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale', 'norepeater', 'expired'];
+  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale', 'norepeater', 'expired', 'repeating'];
 
   function base() {
     return {
@@ -152,7 +153,11 @@
     { ssid: 'Office-5G', signal: -61, channel: 36, security: 'wpa2', supported: false, reason: '5 GHz' },
     { ssid: 'Corp-Secure', signal: -70, channel: 6, security: 'enterprise', supported: false, reason: 'Enterprise (802.1X)' }
   ];
-  function rload() { try { var j = sessionStorage.getItem(KR); if (j) return JSON.parse(j); } catch (e) {} return { mode: '4g', network: null, saved: [], result: '', pendingUntil: 0, pending: null, lan: '192.168.100' }; }
+  function rload() {
+    try { var j = sessionStorage.getItem(KR); if (j) return JSON.parse(j); } catch (e) {}
+    if (scenario() === 'repeating') return { mode: 'wifi_backup', network: 'HomeNet', saved: ['HomeNet'], result: 'code=ok at=' + (rnow() - 7800), pendingUntil: 0, pending: null, lan: '192.168.100' };
+    return { mode: '4g', network: null, saved: [], result: '', pendingUntil: 0, pending: null, lan: '192.168.100' };
+  }
   function rsave(r) { try { sessionStorage.setItem(KR, JSON.stringify(r)); } catch (e) {} }
   function rerr(msg, extra) { var e = new Error(msg); e.api = true; e.reply = Object.assign({ flag: '0', error_info: msg }, extra || {}); return e; }
   function rnow() { return Math.floor(Date.now() / 1000); }
@@ -187,7 +192,9 @@
           up_ip: act === 'wifi' ? (cur.lan === '192.168.100' ? '192.168.100.77' : cur.lan + '.57') : '', up_gateway: act === 'wifi' ? cur.lan + '.1' : '',
           up_channel: act === 'wifi' ? cur.channel : null, hotspot_channel: act === 'wifi' ? cur.channel : 11,
           lan_address: r.lan + '.1', result: r.result, recovery: r.result ? 'verified' : '', hold: false,
-          resume_blocked: '', guard_state: 'ok', guard_last: '', watchdog_last: '', clients: 4, backoff_next: null };
+          resume_blocked: '', guard_state: 'ok', guard_last: '', clients: 4, backoff_next: null,
+          // demo: the watchdog brought the uplink back about 2 h ago (kept in the state so the age advances)
+          watchdog_last: r.mode !== '4g' ? 'event=recovered at=' + (r.wdAt || (r.wdAt = rnow() - 7500)) : '' };
         break;
       }
       case 3601:

@@ -335,7 +335,17 @@
     'network mode, APN': '网络模式、APN',
     'Sign in again to see the internet source': '请重新登录以查看上网来源',
     'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': '与热点扩展的会话已结束。请重新登录以查看和更改上网来源。',
-    'Sign in again': '重新登录'
+    'Sign in again': '重新登录',
+    'Internet via Wi-Fi': '通过 Wi-Fi 上网',
+    '(shared)': '（共用）',
+    'Use a Wi-Fi network instead →': '改用 Wi-Fi 网络 →',
+    'Reconnected {t}': '{t}已重新连接',
+    'Switched to 4G {t}': '{t}已切换到 4G',
+    'Reconnect failed {t}': '{t}重连失败',
+    'just now': '刚刚',
+    '{n} min ago': '{n} 分钟前',
+    '{n} h ago': '{n} 小时前',
+    '{n} d ago': '{n} 天前'
   };
   /* Português (Brasil). "Hotspot" is "roteador" (what people call a MiFi here); "uplink" is
      "rede de origem" (where the internet comes from in repeater mode). */
@@ -620,7 +630,17 @@
     'network mode, APN': 'modo de rede, APN',
     'Sign in again to see the internet source': 'Entre de novo para ver a origem da internet',
     'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': 'Sua sessão com o complemento do roteador terminou. Entre de novo para ver e trocar a origem da internet.',
-    'Sign in again': 'Entrar de novo'
+    'Sign in again': 'Entrar de novo',
+    'Internet via Wi-Fi': 'Internet via Wi-Fi',
+    '(shared)': '(compartilhado)',
+    'Use a Wi-Fi network instead →': 'Usar uma rede Wi-Fi →',
+    'Reconnected {t}': 'Reconectado {t}',
+    'Switched to 4G {t}': 'Passou para o 4G {t}',
+    'Reconnect failed {t}': 'Falha ao reconectar {t}',
+    'just now': 'agora mesmo',
+    '{n} min ago': 'há {n} min',
+    '{n} h ago': 'há {n} h',
+    '{n} d ago': 'há {n} dias'
   };
   /* Language codes: 'en' (keys), 'pt-BR', 'zh'. The stock UI's `language` key only knows
      'Chinese'/'English', so pt-BR writes 'English' there and keeps the real choice in nui_lang. */

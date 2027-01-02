@@ -1,13 +1,45 @@
-/* Overview: funcNo 1001 (via shell), 1002, 1003, 1015; toggle = 1004. */
+/* Overview: funcNo 1001 (via shell), 1002, 1003, 1015; toggle = 1004. Internet source (3605, via the shell's
+ * NUI.repeater; spec 002): a compact card while the repeater is on, a slim line on 4G only, and a sign-in
+ * prompt when the repeater is installed but the sidecar token is missing or expired. */
 (function (W) {
   'use strict';
   var U = W.NUI.ui, API = W.NUI_API, NUI = W.NUI, esc = U.esc, $ = U.$, D = document;
+
+  /* watchdog_last: "event=<recovered|fallback_4g|ladder_failed> [count=N] at=<epoch s>". Unknown, empty,
+     unparseable or future (device clock ahead by more than 5 min) → left out. */
+  var WD = /* i18n */ { recovered: 'Reconnected {t}', fallback_4g: 'Switched to 4G {t}', ladder_failed: 'Reconnect failed {t}' };
+  function lastEvent(s) {
+    var o = {}; String(s || '').split(/\s+/).forEach(function (kv) { var i = kv.indexOf('='); if (i > 0) o[kv.slice(0, i)] = kv.slice(i + 1); });
+    var at = parseInt(o.at, 10), sec = Date.now() / 1000 - at;
+    if (!WD[o.event] || !(at > 0) || sec < -300) return '';
+    sec = Math.max(0, sec);
+    var when = sec < 60 ? t('just now') : sec < 3600 ? t('{n} min ago', { n: Math.round(sec / 60) }) :
+      sec < 86400 ? t('{n} h ago', { n: Math.floor(sec / 3600) }) : t('{n} d ago', { n: Math.floor(sec / 86400) });
+    return t(WD[o.event], { t: when });
+  }
+  /* The compact "Internet via Wi-Fi" card (modes wifi / wifi_backup). */
+  function srcCard(rp) {
+    var act = rp.active, via = act === 'wifi', ch = rp.hotspot_channel || rp.up_channel, ev = lastEvent(rp.watchdog_last);
+    var facts = '';
+    if (via) {
+      facts += '<span id="srcSig" title="' + esc(t('Uplink signal')) + '">' + U.bars(U.dbmBars(rp.up_signal), 5) + '<b>' + esc(rp.up_signal != null ? rp.up_signal + ' dBm' : '—') + '</b></span>';
+      if (rp.up_ip) facts += '<span id="srcIp"><span class="k">IP</span>' + esc(rp.up_ip) + '</span>';
+      if (ch) facts += '<span id="srcCh">' + esc(t('Channel {c}', { c: ch })) + ' <span class="k">' + esc(t('(shared)')) + '</span></span>';
+    }
+    if (ev) facts += '<span class="k" id="srcEv">' + U.icon('restart') + esc(ev) + '</span>';
+    return '<h2 class="' + (act === 'none' ? 'down' : '') + '">' + U.icon(via ? 'wifi' : act === 'none' ? 'wifioff' : 'signal') +
+      esc(via ? t('Internet via Wi-Fi') : act === 'none' ? t('No internet: Wi-Fi uplink down (Wi-Fi only)') : t('Internet via 4G')) +
+      '<a class="btn ghost sm right" href="#uplink">' + esc(t('Change')) + '</a></h2>' +
+      '<div class="src-body"><span class="ssid">' + esc(rp.up_ssid || rp.network || '') + ' <span class="chip me">' + esc(rp.mode === 'wifi' ? t('Wi-Fi only') : t('Wi-Fi, 4G backup')) + '</span></span>' +
+      (facts ? '<div class="src-facts">' + facts + '</div>' : '') + '</div>';
+  }
 
   NUI.pages.home = function (view) {
     var st = { wan: null, wanAt: 0, tr: null, trAt: 0, sim: null, simAt: 0, busy: false };
     view.innerHTML =
       '<div class="page-h"><div><h1>' + esc(t('Overview')) + '</h1></div><span class="muted" id="age" style="font-size:13px"></span></div>' +
       '<div id="alerts"></div><div class="grid" id="cards">' +
+      '<section class="card c12 src-card" id="srcCard" style="display:none"></section>' +
       '<section class="card c12" id="hero" aria-live="polite"></section>' +
       '<section class="card c6" id="wifiCard"></section><section class="card c6" id="hotCard"></section></div>';
 
@@ -39,15 +71,20 @@
         a += '<div class="alert warn">' + U.icon('alert') + '<div class="grow"><b>' + esc(t('You\'re using the default admin password')) + '</b>' +
           esc(t('Anyone on your Wi-Fi could sign in here. Change it now.')) + '</div><a class="btn sm" href="#password">' + esc(t('Change')) + '</a></div>';
       }
-      var rp = NUI.repeater;
-      if (rp && rp.repeater_installed) {
-        var viaWifi = rp.active === 'wifi';
-        a += '<div class="src-line" id="srcStrip">' + U.icon(viaWifi ? 'wifi' : rp.active === 'none' ? 'wifioff' : 'signal') + '<div class="grow"><b>' +
-          esc(viaWifi ? t('Internet via Wi-Fi · {s}', { s: rp.up_ssid || rp.network || '' }) : rp.active === 'none' ? t('No internet: Wi-Fi uplink down (Wi-Fi only)') : t('Internet via 4G')) + '</b>' +
-          '<small>' + esc(rp.mode === 'wifi_backup' ? t('Wi-Fi, 4G backup') : rp.mode === 'wifi' ? t('Wi-Fi only') : t('4G only')) + '</small></div>' +
-          '<a class="btn ghost sm" href="#uplink">' + esc(t('Change')) + '</a></div>';
+      /* ---- internet source (spec 002) ---- */
+      var rp = NUI.repeater, on = !!(rp && rp.repeater_installed && (rp.mode === 'wifi' || rp.mode === 'wifi_backup'));
+      if (rp && rp.repeater_installed && !on) {
+        a += '<div class="src-line slim" id="src4g">' + U.icon('signal') + '<div class="grow src-4g"><b>' + esc(t('Internet via 4G')) + '</b><span class="muted sep">·</span>' +
+          '<a class="go" href="#uplink">' + esc(t('Use a Wi-Fi network instead →')) + '</a></div></div>';
+      } else if (!rp && NUI.repSignin && NUI.repInstalled()) {
+        a += '<div class="src-line slim" id="srcSignin">' + U.icon('lock') + '<div class="grow"><b>' + esc(t('Sign in again to see the internet source')) + '</b></div>' +
+          '<button class="btn ghost sm" type="button" id="srcSigninBtn">' + esc(t('Sign in again')) + '</button></div>';
       }
       $('#alerts', view).innerHTML = a;
+      if ($('#srcSigninBtn', view)) $('#srcSigninBtn', view).onclick = function () { NUI.logout && NUI.logout(); };
+      var sc = $('#srcCard', view);
+      sc.style.display = on ? '' : 'none';
+      sc.innerHTML = on ? srcCard(rp) : '';
       $('#cards', view).classList.toggle('stale-dim', !!(r && stale));
 
       /* ---- hero ---- */

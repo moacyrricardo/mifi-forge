@@ -395,7 +395,7 @@ await step('Internet source: hidden when the repeater is not installed', async (
   await js('sessionStorage.removeItem("nui_mock_rep");true'); await sleep(1500);
   if (await js('!!document.querySelector(\'#side [data-r="uplink"]\')')) throw new Error('nav shows Internet source');
   await js('location.hash="home"'); await sleep(800);
-  if (await js('!!document.querySelector("#srcStrip")')) throw new Error('source strip shown without the repeater');
+  if (await js('!!document.querySelector("#src4g,#srcSignin") || document.querySelector("#srcCard").style.display!=="none"')) throw new Error('internet source shown without the repeater');
 });
 await step('Internet source: nav entry, three modes, scan marks unsupported networks', async () => {
   await login('normal'); await js('sessionStorage.removeItem("nui_mock_rep");true'); await js('NUI.pollRepeater()');
@@ -441,7 +441,7 @@ await step('Internet source: correct password connects; signal, uplink details, 
   await shot('uplink-connected-1280');
   await js('NUI.pollRepeater()'); await js('location.hash="wifi"');
   await until('!!document.querySelector("#chLocked")', 6000, 'Wi-Fi page: channel set by uplink');
-  await js('location.hash="home"'); await until(`!!document.querySelector('#srcStrip') && ${has('Internet via Wi-Fi · HomeNet')}`, 6000, 'home source strip');
+  await js('location.hash="home"'); await until(`document.querySelector('#srcCard').style.display!=='none' && ${has('Internet via Wi-Fi')} && document.querySelector('#srcCard .ssid').textContent.indexOf('HomeNet')===0`, 6000, 'home source card');
 });
 await step('Internet source: weak uplink signal warns below -70 dBm', async () => {
   await js('location.hash="uplink"'); await until('!!document.querySelector("#scanBtn")', 6000);

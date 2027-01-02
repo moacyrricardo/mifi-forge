@@ -357,3 +357,9 @@ a.card.link-row .chev{color:var(--ink-3);transform:rotate(180deg);flex:none}
 .src-line .go:hover{text-decoration:underline}
 .src-4g{display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 8px}
 @media (max-width:600px){.src-4g .sep{display:none}.src-4g{flex-direction:column;gap:0}}
+/* Header Wi-Fi pill (variant B): "Wi-Fi · <SSID>" on desktop, "Wi-Fi" on a phone */
+.show-m{display:none}
+@media (max-width:820px){.show-m{display:inline}}
+.pill.up{min-width:0;flex-shrink:1}
+.pill.up svg.i{width:15px;height:15px;flex:none}
+.pill.up .tx{overflow:hidden;text-overflow:ellipsis;min-width:0}

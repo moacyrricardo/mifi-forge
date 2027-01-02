@@ -44,13 +44,18 @@
     var el = $('#pills'); if (!el || D.hidden) return;
     var r = radio.data, stale = NUI.isStale(radio.okAt);
     if (!r) { el.innerHTML = radio.error ? '<span class="pill warn">' + U.icon('clock') + esc(t('Hotspot not responding')) + '</span>' : ''; return; }
-    var connected = String(r.netstatus).toLowerCase() === 'connected';
+    // Spec 002, header variant B: while the repeater carries the traffic, a Wi-Fi pill goes in front of the
+    // unchanged 4G pill, and Online follows the real internet source (Wi-Fi), else 4G data as before.
+    var rp = NUI.repeater, up = !!(rp && rp.active === 'wifi');
+    var connected = up || String(r.netstatus).toLowerCase() === 'connected';
     var rat = (!r.netmode || /unknown/i.test(r.netmode)) ? (r.rssi ? '' : t('No signal')) : r.netmode;
     // Stock main.js: bat_charging "0" = on battery, anything else = charging.
     var lvl = parseInt(r.bat_percent, 10), charging = r.bat_charging != null && String(r.bat_charging) !== '0';
     var pct = lvl >= 1 && lvl <= 4 ? lvl * 25 : 0;
     var h = '';
     if (stale) h += '<span class="pill warn" title="' + esc(U.ago(radio.okAt)) + '">' + U.icon('clock') + '<span class="hide-m">' + esc(t('Hotspot not responding')) + '</span></span>';
+    if (up) h += '<span class="pill up" id="upPill" title="' + esc(t('Uplink signal') + (rp.up_signal != null ? ' ' + rp.up_signal + ' dBm' : '')) + '">' + U.icon('wifi') + U.bars(U.dbmBars(rp.up_signal), 5) +
+      '<span class="tx hide-m">' + esc(t('Wi-Fi · {s}', { s: rp.up_ssid || rp.network || '' })) + '</span><span class="tx show-m">' + esc(t('Wi-Fi')) + '</span></span>';
     h += '<span class="pill' + (r.rssi ? '' : ' bad') + '" title="' + esc(t('Signal')) + ' ' + r.rssi + '/5">' + U.bars(r.rssi, 5) + esc(rat) + '</span>';
     if (r.oper) h += '<span class="pill hide-m">' + esc(r.oper) + '</span>';
     h += '<span class="pill hide-m ' + (connected ? 'ok' : '') + '"><span class="dot"></span>' + esc(connected ? t('Online') : t('Offline')) + '</span>';
@@ -198,11 +203,13 @@
      entry stays in the menu after a reboot or 12 h, when the token is gone (spec 002). */
   var K_REP = 'nui_rep_installed';
   NUI.repeater = null; NUI.repSignin = false;
+  var repSubs = [];
+  NUI.onRepeater = function (fn) { repSubs.push(fn); return function () { repSubs = repSubs.filter(function (f) { return f !== fn; }); }; };
   NUI.repInstalled = function () { return NUI.repeater ? !!NUI.repeater.repeater_installed : U.ls(K_REP) === '1'; };
   NUI.setRepeater = function (r, signin) {
     NUI.repeater = r || null; NUI.repSignin = !!signin;
     if (r && r.repeater_installed != null) U.ls(K_REP, r.repeater_installed ? '1' : '0');
-    NUI.refreshBadges(); renderPills();
+    NUI.refreshBadges(); renderPills(); repSubs.forEach(function (f) { f(); });
   };
   function pollRepeater() {
     if (!API.mock && !API.sms.hasToken()) { NUI.setRepeater(null, true); return Promise.resolve(); }

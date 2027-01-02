@@ -124,7 +124,7 @@
       $('#hotCard', view).innerHTML =
         '<h2>' + U.icon('chip') + esc(t('Hotspot')) + '</h2><dl class="kv">' +
         '<dt>' + esc(t('Battery')) + '</dt><dd>' + esc(batt) + '</dd><dd class="act"><a class="btn ghost sm" href="#battery">' + esc(t('Details')) + '</a></dd>' +
-        kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), connected() ? w.IP : '') +
+        kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), rp && rp.active === 'wifi' ? rp.up_ip : connected() ? w.IP : '') +
         kv(t('DNS'), [w.dns1, w.dns2].filter(Boolean).join(', ')) + kv(t('Firmware'), U.ss('fwversion')) + '</dl>';
 
       $('#age', view).textContent = NUI.radio.okAt ? U.ago(NUI.radio.okAt) : '';
@@ -144,6 +144,7 @@
 
     var stops = [
       NUI.onRadio(render),
+      NUI.onRepeater(render),
       U.poll(function () { return API.get(1003).then(function (r) { st.tr = r; st.trAt = Date.now(); render(); }); }, 5000),
       // Staggered first calls: the vendor /ajax handler is single-threaded.
       U.poll(function () { return API.get(1015).then(function (r) { st.sim = r; st.simAt = Date.now(); render(); }); }, 30000, { delay: 300 }),

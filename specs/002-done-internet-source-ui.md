@@ -1,3 +1,6 @@
+Status: done · Branch: moacyrricardo/spec-002-internet-source-ui
+Hardware: built and tested on the mock only; the on-device acceptance checks below are not yet run
+
 # 002 — Internet source in the UI: reachability, Overview card and header
 
 > **Design reference:** [`002-assets/internet-source-mockup.html`](002-assets/internet-source-mockup.html).
@@ -94,6 +97,36 @@ Owner's choices, made against the mockup on 2027-01-02:
 - While repeating, the header shows the Wi-Fi pill and "Online" even with a SIM that has no data.
 - The Overview card shows the real SSID, signal and IP.
 - The Hotspot card shows the uplink IP.
+
+## Implementation Notes
+
+Built as specified on the mock; the on-device acceptance checks above are **still pending**.
+
+- **Remembered flag:** `localStorage.nui_rep_installed` (`"1"`/`"0"`), written on every 3605 reply that
+  carries `repeater_installed` (the shell's 30 s poll and the Internet source page's 15 s reads). The menu
+  uses the live reply when there is one, else the flag. `NUI.repeater` is cleared and `NUI.repSignin` set
+  when there's no token or 3605 answers `auth_required`, so the header and Overview never show a stale
+  Wi-Fi state. "Sign in again" uses the existing flow (sign out → sign-in page), as Messages and Battery do.
+- **Phone tab:** only while the repeater is installed (live or remembered). Without it the tab stays
+  "Network" → Mobile network, so a hotspot without the add-on doesn't trade a working tab for a "not
+  installed" page. The **Mobile network details** row is phone-only (hidden ≥ 821 px, as in the mockup):
+  the desktop side nav already has Mobile network. It is also shown under the sign-in card.
+- **dBm → bars** (`U.dbmBars`, shared by the header pill, the Overview card and the Internet source page,
+  which already used it): ≥ -55 → 5, ≥ -62 → 4, ≥ -70 → 3, ≥ -78 → 2, weaker → 1, unknown → 0. -70 dBm is
+  where spec 001's tests saw the uplink drop (the page's weak-signal warning).
+- **Watchdog event** (`event=… at=<epoch>`): `recovered` → "Reconnected 2 h ago", `fallback_4g` →
+  "Switched to 4G …", `ladder_failed` → "Reconnect failed …". Empty, unknown, unparseable, or more than
+  5 min in the future (device clock ahead) → left out.
+- **Card states not in the mockup:** in *Wi-Fi, 4G backup* while 4G has taken over (`active=4g`) the card
+  stays, titled "Internet via 4G" with the SSID and mode chip but no signal/IP/channel row. In *Wi-Fi only*
+  with the uplink down the title is the existing "No internet: Wi-Fi uplink down (Wi-Fi only)", in red.
+- **Header:** the Wi-Fi pill is the first pill; phone label "Wi-Fi" fits at 320 px in EN, PT and 中文 next to
+  the LTE and battery pills (checked by the smoke test). `NUI.onRepeater` lets the Overview re-render as
+  soon as a 3605 reply lands.
+- **Mock:** scenarios `expired` (every sidecar call answers `auth_required`) and `repeating` (HomeNet in
+  *Wi-Fi, 4G backup*); the demo `watchdog_last` is "recovered" about 2 h earlier.
+- **Commits:** translations travelled with each UI commit (the smoke test's i18n step must pass at every
+  commit) instead of a separate i18n commit. Smoke: 56 checks (13 new). js/css cache-busting re-stamped.
 
 ## Known Gaps
 

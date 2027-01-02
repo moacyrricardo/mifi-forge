@@ -823,20 +823,25 @@ t_guard_failclose_needs_rule_89() {
 }
 
 t_guard_route_and_rule_repairs_must_verify() {
-  # S5: a re-added route was never checked, and an ip rule was logged "repaired" before its check
+  # S5: a re-added route or ip rule is reported "repaired" only once it verifies. But a repair that
+  # can't verify is connectivity, not security: it must not fail the guard closed. On the MF800 that
+  # took wlan1 down, which made the routes impossible to add, so the guard never lifted and the
+  # watchdog fell back to 4G every few minutes (2027-01-01).
   connect_home
   grep -v '^default via' "$W/routes100" > "$W/x"; mv "$W/x" "$W/routes100"
   touch "$W/route_fail"
-  no rep guard --once                              # the route didn't come back: pass incomplete
-  eq "$(cat "$NUI/run/guard.fails")" 1 "incomplete passes"
+  rep guard --once                                 # pass still complete: routes are not security
+  ok [ ! -f "$NUI/run/guard.fails" ]
+  ok [ ! -f "$NUI/run/guard.failclosed" ]
+  ok [ ! -f "$W/net/wlan1/down" ]                  # wlan1 stays up, so the route can come back
   hasnt "$NUI/run/repeater.log" "re-added table-100 route"
   has "$NUI/run/repeater.log" "re-adding table-100 route default via did not verify"
   rm "$W/route_fail"
   rep guard --once
   has "$W/routes100" "default via 192.168.1.1 dev wlan1"
-  ok [ ! -f "$NUI/run/guard.fails" ]
   sed -i '/^90:/d' "$W/iprules"; touch "$W/iprule_fail"
-  no rep guard --once
+  rep guard --once
+  ok [ ! -f "$NUI/run/guard.failclosed" ]
   hasnt "$NUI/run/guard.last" "chain=iprule90"     # never reported as repaired
   has "$NUI/run/repeater.log" "re-adding ip rule 90 did not verify"
   rm "$W/iprule_fail"

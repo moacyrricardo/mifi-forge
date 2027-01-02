@@ -11,6 +11,7 @@
  *   noacl     stock firmware only: funcNo 3001–3005 unknown
  *   stale     everything works for 15 s, then the hotspot stops answering
  *   norepeater  the Wi-Fi repeater isn't installed (3605 repeater_installed:false)
+ *   expired   the sidecar session ended (reboot or 12 h): every 3000+ call answers auth_required
  *
  * Wi-Fi repeater (3601–3605): starts on "4G only" with nothing saved. In the scan list, "HomeNet"
  * joins with the password "correct-horse" (anything else: wrong password, rolled back), "Cafe-Free"
@@ -19,7 +20,7 @@
 (function (W) {
   'use strict';
   var K = 'nui_mock_state';
-  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale', 'norepeater'];
+  var SCENARIOS = ['normal', 'nosim', 'nosignal', 'pin', 'empty', 'reject', 'noacl', 'stale', 'norepeater', 'expired'];
 
   function base() {
     return {
@@ -215,6 +216,9 @@
 
   /* Sidecar (funcNo 3000+) mock. 3501 battery: a plausible discharge over the last 6 h. */
   function side(fn, params) {
+    if (scenario() === 'expired') {   // what api.js turns an auth_required reply into
+      return new Promise(function (resolve, reject) { setTimeout(function () { var e = rerr('auth_required'); e.expired = true; reject(e); }, 150); });
+    }
     if (fn >= 3601 && fn <= 3605) {
       return new Promise(function (resolve, reject) {
         setTimeout(function () {

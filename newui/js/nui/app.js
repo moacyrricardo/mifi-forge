@@ -11,12 +11,13 @@
 
   var ROUTES = [
     { id: 'home', icon: 'home', label: 'Overview', tab: 'Overview' },
-    { id: 'mobile', icon: 'signal', label: 'Mobile network', group: 'Connection', tab: 'Network' },
+    // Phone tab 2 (spec 002): "Internet" (Internet source) while the repeater is installed, else "Network".
+    { id: 'mobile', icon: 'signal', label: 'Mobile network', group: 'Connection', tab: 'Network', tabUnless: 'repeater' },
     { id: 'sim', icon: 'sim', label: 'SIM card', group: 'Connection' },
     { id: 'sms', icon: 'mail', label: 'Messages', group: 'Connection' },
-    // Wi-Fi repeater (spec 001). Not on the phone tab bar (an open question in the spec); shown only
-    // when 3605 says repeater_installed.
-    { id: 'uplink', icon: 'globe', label: 'Internet source', group: 'Connection', needs: 'repeater' },
+    // Wi-Fi repeater (spec 001). Shown while the repeater is installed: the live 3605 answer, else the one
+    // remembered in this browser (spec 002), so a reboot or an expired token doesn't hide it.
+    { id: 'uplink', icon: 'globe', label: 'Internet source', group: 'Connection', needs: 'repeater', tab: 'Internet' },
     { id: 'wifi', icon: 'wifi', label: 'Wi-Fi network', group: 'Wi-Fi', tab: 'Wi-Fi' },
     { id: 'devices', icon: 'devices', label: 'Connected devices', group: 'Wi-Fi', tab: 'Devices' },
     { id: 'battery', icon: 'battery', label: 'Battery', group: 'System' },
@@ -86,7 +87,7 @@
     });
     $('#side').innerHTML = side;
     var tb = '';
-    ROUTES.filter(function (r) { return r.tab; }).forEach(function (r) {
+    ROUTES.filter(isTab).forEach(function (r) {
       tb += '<button type="button" data-r="' + r.id + '" onclick="location.hash=\'' + r.id + '\'">' + U.icon(r.icon) + '<span>' + esc(t(r.tab)) + '</span></button>';
     });
     tb += '<button type="button" id="moreBtn" data-more>' + U.icon('more') + '<span>' + esc(t('More')) + '</span></button>';
@@ -101,7 +102,8 @@
     $('#logoutBtn').innerHTML = U.icon('logout'); $('#logoutBtn').title = t('Sign out');
     markNav();
   }
-  function shown(r) { return r.needs !== 'repeater' || !!(NUI.repeater && NUI.repeater.repeater_installed); }
+  function shown(r) { return r.needs !== 'repeater' || NUI.repInstalled(); }
+  function isTab(r) { return !!r.tab && shown(r) && !(r.tabUnless === 'repeater' && NUI.repInstalled()); }
   function badge(id) {
     if (id === 'password' && U.ss('nui_defpw') === '1') return '<span class="badge bad">!</span>';
     if (id === 'devices' && NUI.clientCount != null) return '<span class="badge">' + NUI.clientCount + '</span>';
@@ -111,18 +113,19 @@
   var lastBadgeKey = null;
   NUI.refreshBadges = function () {
     // Only rebuild the nav when a badge actually changed (keeps focus, no DOM churn every poll).
-    var key = U.ss('nui_defpw') + '|' + NUI.clientCount + '|' + NUI.smsUnread + '|' + !!(NUI.repeater && NUI.repeater.repeater_installed);
+    var key = U.ss('nui_defpw') + '|' + NUI.clientCount + '|' + NUI.smsUnread + '|' + NUI.repInstalled();
     if (key === lastBadgeKey) return;
     lastBadgeKey = key; renderChrome();
   };
   function markNav() {
     U.$$('[data-r]').forEach(function (a) { a.classList.toggle('on', a.getAttribute('data-r') === current); });
-    var more = $('#moreBtn'); if (more) more.classList.toggle('on', !ROUTES.some(function (r) { return r.id === current && r.tab; }));
+    var more = $('#moreBtn'); if (more) more.classList.toggle('on', !ROUTES.some(function (r) { return r.id === current && isTab(r); }));
   }
   function openSheet() {
     var root = $('#sheetRoot');
     var h = '<div class="sheet-bg" data-close></div><div class="sheet" role="dialog" aria-label="' + esc(t('More')) + '"><div class="grab"></div>';
-    ROUTES.filter(function (r) { return !r.tab && shown(r); }).forEach(function (r) {
+    // Mobile network comes first here once it has lost its tab: it's already first in ROUTES after Overview.
+    ROUTES.filter(function (r) { return !isTab(r) && shown(r); }).forEach(function (r) {
       h += '<a class="nav-item" href="#' + r.id + '" data-close>' + U.icon(r.icon) + '<span>' + esc(t(r.label)) + '</span>' + badge(r.id) + '</a>';
     });
     var lang = W.NUI_I18N.lang;
@@ -189,12 +192,23 @@
   D.addEventListener('click', function (e) { if (!e.target.closest('.menu,[data-menu]')) U.$$('.menu.show').forEach(function (m) { m.classList.remove('show'); }); });
   D.addEventListener('keydown', function (e) { if (e.key === 'Escape') { U.$$('.menu.show').forEach(function (m) { m.classList.remove('show'); }); $('#sheetRoot') && ($('#sheetRoot').innerHTML = ''); } });
 
-  /* Wi-Fi repeater status (3605) for the nav, the Overview source strip and the Wi-Fi page channel row. */
-  NUI.repeater = null;
+  /* Wi-Fi repeater status (3605) for the nav, the header, the Overview and the Wi-Fi page channel row.
+     NUI.repeater: the last good reply, or null while unknown or while a sign-in is needed (NUI.repSignin:
+     no sidecar token, or it expired). "Installed" is remembered in localStorage, so the Internet source
+     entry stays in the menu after a reboot or 12 h, when the token is gone (spec 002). */
+  var K_REP = 'nui_rep_installed';
+  NUI.repeater = null; NUI.repSignin = false;
+  NUI.repInstalled = function () { return NUI.repeater ? !!NUI.repeater.repeater_installed : U.ls(K_REP) === '1'; };
+  NUI.setRepeater = function (r, signin) {
+    NUI.repeater = r || null; NUI.repSignin = !!signin;
+    if (r && r.repeater_installed != null) U.ls(K_REP, r.repeater_installed ? '1' : '0');
+    NUI.refreshBadges(); renderPills();
+  };
   function pollRepeater() {
-    if (!API.mock && !API.sms.hasToken()) return Promise.resolve();
-    return API.repeater.status().then(function (r) { NUI.repeater = r; NUI.refreshBadges(); }, function (e) {
-      if (e && e.reply && e.reply.unavailable) { NUI.repeater = { repeater_installed: false }; NUI.refreshBadges(); }
+    if (!API.mock && !API.sms.hasToken()) { NUI.setRepeater(null, true); return Promise.resolve(); }
+    return API.repeater.status().then(function (r) { NUI.setRepeater(r); }, function (e) {
+      if (e && e.expired) NUI.setRepeater(null, true);
+      else if (e && e.reply && e.reply.unavailable) NUI.setRepeater({ repeater_installed: false });
     });
   }
   NUI.pollRepeater = pollRepeater;

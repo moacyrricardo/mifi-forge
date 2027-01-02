@@ -136,6 +136,8 @@ Mock mode always shows a yellow **DEMO data** bar with a scenario picker. Mock s
 | `reject` | every write returns `flag "0"` (rejected save) |
 | `noacl` | stock firmware only: 3001–3005 unknown |
 | `stale` | works for 15 s, then the hotspot stops answering |
+| `norepeater` | the Wi-Fi repeater isn't installed (3605 `repeater_installed:false`) |
+| `expired` | the sidecar session ended: Messages, Battery and Internet source ask you to sign in again |
 
 Mock writes persist for the tab (sessionStorage). Wi-Fi saves, restart and reset simulate the
 hotspot dropping off the network for a few seconds.

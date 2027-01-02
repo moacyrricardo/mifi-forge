@@ -328,7 +328,14 @@
     'One radio serves both the uplink and this hotspot, so they share a channel. Change it on that network\'s router, or switch to 4G only on the Internet source page.': '上游和本热点共用一个射频，因此使用同一信道。请在该网络的路由器上修改，或在“上网来源”页面切换为“仅 4G”。',
     'OK': '确定', 'WPA2 · TKIP': 'WPA2 · TKIP', 'WPA · AES': 'WPA · AES', 'WPA · TKIP': 'WPA · TKIP',
     '5 GHz': '5 GHz', 'WPA3 only': '仅 WPA3', 'Enterprise (802.1X)': '企业级 (802.1X)',
-    'Overheat': '过热', 'Dead': '失效', 'Over voltage': '过压', 'Cold': '过冷', 'Unknown': '未知', 'Unspecified failure': '未知故障'
+    'Overheat': '过热', 'Dead': '失效', 'Over voltage': '过压', 'Cold': '过冷', 'Unknown': '未知', 'Unspecified failure': '未知故障',
+    // spec 002: Internet source reachability, Overview card, header Wi-Fi pill
+    'Internet': '上网',
+    'Mobile network details': '移动网络详情',
+    'network mode, APN': '网络模式、APN',
+    'Sign in again to see the internet source': '请重新登录以查看上网来源',
+    'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': '与热点扩展的会话已结束。请重新登录以查看和更改上网来源。',
+    'Sign in again': '重新登录'
   };
   /* Português (Brasil). "Hotspot" is "roteador" (what people call a MiFi here); "uplink" is
      "rede de origem" (where the internet comes from in repeater mode). */
@@ -606,7 +613,14 @@
     'Weak signal ({d} dBm): the uplink may drop often.': 'Sinal fraco ({d} dBm): a rede de origem pode cair com frequência.',
     'Join a hidden network': 'Entrar em uma rede oculta', 'Join “{s}”?': 'Entrar em “{s}”?', 'Join & restart Wi-Fi': 'Entrar e reiniciar o Wi-Fi',
     'Connected to “{s}”. Internet now comes via Wi-Fi.': 'Conectado a “{s}”. A internet agora vem pelo Wi-Fi.',
-    'The hotspot\'s Wi-Fi restarts. If this device is on Wi-Fi, it rejoins by itself and this page checks on its own.': 'O Wi-Fi do roteador reinicia. Se este dispositivo estiver no Wi-Fi, ele volta sozinho e esta página confere por conta própria.'
+    'The hotspot\'s Wi-Fi restarts. If this device is on Wi-Fi, it rejoins by itself and this page checks on its own.': 'O Wi-Fi do roteador reinicia. Se este dispositivo estiver no Wi-Fi, ele volta sozinho e esta página confere por conta própria.',
+    // spec 002: Internet source reachability, Overview card, header Wi-Fi pill
+    'Internet': 'Internet',
+    'Mobile network details': 'Detalhes da rede móvel',
+    'network mode, APN': 'modo de rede, APN',
+    'Sign in again to see the internet source': 'Entre de novo para ver a origem da internet',
+    'Your session with the hotspot add-on ended. Sign in again to see and change the internet source.': 'Sua sessão com o complemento do roteador terminou. Entre de novo para ver e trocar a origem da internet.',
+    'Sign in again': 'Entrar de novo'
   };
   /* Language codes: 'en' (keys), 'pt-BR', 'zh'. The stock UI's `language` key only knows
      'Chinese'/'English', so pt-BR writes 'English' there and keeps the real choice in nui_lang. */

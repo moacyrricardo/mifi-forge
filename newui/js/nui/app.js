@@ -46,8 +46,10 @@
     if (!r) { el.innerHTML = radio.error ? '<span class="pill warn">' + U.icon('clock') + esc(t('Hotspot not responding')) + '</span>' : ''; return; }
     // Spec 002, header variant B: while the repeater carries the traffic, a Wi-Fi pill goes in front of the
     // unchanged 4G pill, and Online follows the real internet source (Wi-Fi), else 4G data as before.
-    var rp = NUI.repeater, up = !!(rp && rp.active === 'wifi');
-    var connected = up || String(r.netstatus).toLowerCase() === 'connected';
+    // active=none (the Wi-Fi uplink is down and 4G isn't carrying clients: Wi-Fi only, or backup mode still
+    // retrying) means Offline even if 4G data is up: clients can't use it (PR #9 review N4).
+    var rp = NUI.repeater, up = !!(rp && rp.active === 'wifi'), down = !!(rp && rp.repeater_installed && rp.active === 'none');
+    var connected = !down && (up || String(r.netstatus).toLowerCase() === 'connected');
     var rat = (!r.netmode || /unknown/i.test(r.netmode)) ? (r.rssi ? '' : t('No signal')) : r.netmode;
     // Stock main.js: bat_charging "0" = on battery, anything else = charging.
     var lvl = parseInt(r.bat_percent, 10), charging = r.bat_charging != null && String(r.bat_charging) !== '0';
@@ -205,10 +207,13 @@
   NUI.repeater = null; NUI.repSignin = false;
   var repSubs = [];
   NUI.onRepeater = function (fn) { repSubs.push(fn); return function () { repSubs = repSubs.filter(function (f) { return f !== fn; }); }; };
-  NUI.repInstalled = function () { return NUI.repeater ? !!NUI.repeater.repeater_installed : U.ls(K_REP) === '1'; };
+  // The last explicit answer stays in memory for this page too, so a lost token doesn't flip the tab back
+  // to "Network" when browser storage is blocked (PR #9 review N3).
+  var repKnown = null;
+  NUI.repInstalled = function () { return NUI.repeater ? !!NUI.repeater.repeater_installed : repKnown != null ? repKnown : U.ls(K_REP) === '1'; };
   NUI.setRepeater = function (r, signin) {
     NUI.repeater = r || null; NUI.repSignin = !!signin;
-    if (r && r.repeater_installed != null) U.ls(K_REP, r.repeater_installed ? '1' : '0');
+    if (r && r.repeater_installed != null) { repKnown = !!r.repeater_installed; U.ls(K_REP, r.repeater_installed ? '1' : '0'); }
     NUI.refreshBadges(); renderPills(); repSubs.forEach(function (f) { f(); });
   };
   function pollRepeater() {

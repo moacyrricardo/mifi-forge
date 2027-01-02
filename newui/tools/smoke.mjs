@@ -569,6 +569,10 @@ await step('spec 002: header Wi-Fi pill before the LTE pill, Online while repeat
 });
 await step('spec 002: Online follows Wi-Fi even when 4G data is disconnected; back on 4G it follows 4G again', async () => {
   await js(`(function(){var s=JSON.parse(sessionStorage.getItem('nui_mock_state'));s.radio.netstatus='Disconnected';s.wan.IP='';sessionStorage.setItem('nui_mock_state',JSON.stringify(s));return true})()`);
+  // PR #9 review N1: wait for a fresh radio sample that really says Disconnected, else the check passes on
+  // the previous (Connected) sample even with 4G-only logic.
+  await until(`NUI.radio.data && String(NUI.radio.data.netstatus).toLowerCase()==='disconnected'`, 9000, 'radio sample Disconnected');
+  await sleep(300);
   await until(`document.querySelector('#pills .pill.ok') && document.querySelector('#pills .pill.ok').innerText.trim()==='Online'`, 8000, 'Online with 4G disconnected');
   await size(390, 844); await sleep(300);
   const ph = await js(`document.querySelector('#upPill').innerText.trim()+'|'+(document.querySelector('#upPill').getBoundingClientRect().right<=document.querySelector('#pills').getBoundingClientRect().right)`);
@@ -579,6 +583,24 @@ await step('spec 002: Online follows Wi-Fi even when 4G data is disconnected; ba
   await until(`!document.querySelector('#upPill') && ${has('Offline')}`, 8000, 'Offline on 4G with data disconnected');
   const ip = await js(`(function(){var d=[].filter.call(document.querySelectorAll('#hotCard dt'),function(e){return e.textContent==='Internet IP'})[0];return d.nextElementSibling.textContent})()`);
   if (ip !== '—') throw new Error('Internet IP on 4G without data ' + ip);
+});
+await step('spec 002: uplink down with 4G up: Offline and no Internet IP (Wi-Fi only); backup retries say "reconnecting" and keep the mode chip', async () => {
+  // PR #9 review N4 and N5
+  await size(1280, 900); await login2('repeating');
+  await until('!!document.querySelector("#upPill")', 7000, 'Wi-Fi pill');
+  const ipOf = `(function(){var d=[].filter.call(document.querySelectorAll('#hotCard dt'),function(e){return e.textContent==='Internet IP'})[0];return d.nextElementSibling.textContent})()`;
+  await repState({ mode: 'wifi', active: 'none' }); await js('NUI.pollRepeater()');
+  await until(`!document.querySelector('#upPill') && ${has('Offline')} && !document.querySelector('#pills .pill.ok')`, 8000, 'Offline in Wi-Fi only with the uplink down while 4G is connected');
+  const ip = await js(ipOf);
+  if (ip !== '—') throw new Error('Internet IP in Wi-Fi only with the uplink down ' + ip);
+  if (!/No internet: Wi-Fi uplink down \(Wi-Fi only\)/.test(await js('document.querySelector("#srcCard").innerText'))) throw new Error('Wi-Fi only down title');
+  await repState({ mode: 'wifi_backup', active: 'none' }); await js('NUI.pollRepeater()');
+  await until(`/Wi-Fi uplink down, reconnecting/.test(document.querySelector('#srcCard').innerText)`, 8000, 'backup retry title');
+  const card = await js('document.querySelector("#srcCard").innerText.replace(/\\s+/g," ")');
+  if (/Wi-Fi only/.test(card) || !/Wi-Fi, 4G backup/.test(card)) throw new Error('backup retry card ' + card);
+  if (!(await js(has('Offline')))) throw new Error('Offline during backup retries');
+  await repState({ active: null }); await js('NUI.pollRepeater()');
+  await shot('spec002-uplink-down-1280');
 });
 await step('spec 002: no horizontal scroll or cut tab labels at 320 px in EN, PT and 中文 (repeating, 4G only, expired)', async () => {
   const bad = [];

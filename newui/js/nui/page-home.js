@@ -28,7 +28,7 @@
     }
     if (ev) facts += '<span class="k" id="srcEv">' + U.icon('restart') + esc(ev) + '</span>';
     return '<h2 class="' + (act === 'none' ? 'down' : '') + '">' + U.icon(via ? 'wifi' : act === 'none' ? 'wifioff' : 'signal') +
-      esc(via ? t('Internet via Wi-Fi') : act === 'none' ? t('No internet: Wi-Fi uplink down (Wi-Fi only)') : t('Internet via 4G')) +
+      esc(via ? t('Internet via Wi-Fi') : act === 'none' ? (rp.mode === 'wifi' ? t('No internet: Wi-Fi uplink down (Wi-Fi only)') : t('Wi-Fi uplink down, reconnecting…')) : t('Internet via 4G')) +
       '<a class="btn ghost sm right" href="#uplink">' + esc(t('Change')) + '</a></h2>' +
       '<div class="src-body"><span class="ssid">' + esc(rp.up_ssid || rp.network || '') + ' <span class="chip me">' + esc(rp.mode === 'wifi' ? t('Wi-Fi only') : t('Wi-Fi, 4G backup')) + '</span></span>' +
       (facts ? '<div class="src-facts">' + facts + '</div>' : '') + '</div>';
@@ -124,7 +124,7 @@
       $('#hotCard', view).innerHTML =
         '<h2>' + U.icon('chip') + esc(t('Hotspot')) + '</h2><dl class="kv">' +
         '<dt>' + esc(t('Battery')) + '</dt><dd>' + esc(batt) + '</dd><dd class="act"><a class="btn ghost sm" href="#battery">' + esc(t('Details')) + '</a></dd>' +
-        kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), rp && rp.active === 'wifi' ? rp.up_ip : connected() ? w.IP : '') +
+        kv(t('LAN address'), w.wlan_ip) + kv(t('Internet IP'), rp && rp.active === 'wifi' ? rp.up_ip : rp && rp.repeater_installed && rp.active === 'none' ? '' : connected() ? w.IP : '') +
         kv(t('DNS'), [w.dns1, w.dns2].filter(Boolean).join(', ')) + kv(t('Firmware'), U.ss('fwversion')) + '</dl>';
 
       $('#age', view).textContent = NUI.radio.okAt ? U.ago(NUI.radio.okAt) : '';

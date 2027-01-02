@@ -186,6 +186,7 @@
     switch (fn) {
       case 3605: {
         var act = r.network && r.mode !== '4g' && !r.pending && !r.down ? 'wifi' : (r.mode === 'wifi' ? 'none' : '4g');
+        if (r.active) act = r.active;   // test hook: e.g. 'none' in Wi-Fi with 4G backup while the uplink retries, before 4G takes over
         var cur = NETS.filter(function (x) { return x.ssid === r.network; })[0];
         out = { repeater_installed: true, mode: r.mode, mode_pending: r.pending ? (r.pending.mode || '') : '', active: act,
           network: r.network, up_ssid: act === 'wifi' ? r.network : null, up_signal: act === 'wifi' && cur ? cur.signal : null,

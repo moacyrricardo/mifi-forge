@@ -130,6 +130,9 @@ Built as specified on the mock; the on-device acceptance checks above are **stil
 
 ## Known Gaps
 
+- The remembered "installed" flag lives in one browser, per page address. After a LAN move (spec 001, on an
+  address clash) the UI is at a new address, so the flag is empty there until the first signed-in `3605`.
+  With browser storage blocked, it lasts only while the page stays open (PR #9 review N3).
 - The remembered "installed" flag lives in one browser. A new browser or device sees the entry only
   after its first signed-in `3605`.
 - While a sign-in is missing, the header and the Overview card can't show the repeater's state, because

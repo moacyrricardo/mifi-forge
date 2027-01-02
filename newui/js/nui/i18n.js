@@ -249,7 +249,7 @@
     // added with pt-BR: strings that were missing in 中文 (Messages, Internet source, battery health)
     'Messages': '短信', 'Internet source': '上网来源', 'Connected|devices tab': '已连接', 'Connected|network': '已连接', 'Not connected|network': '未连接', 'Saved|network': '已保存',
     'Access control didn\'t come back': '访问控制未恢复', 'Internet via Wi-Fi · {s}': '通过 Wi-Fi 上网 · {s}',
-    'No internet: Wi-Fi uplink down (Wi-Fi only)': '无法上网：上游 Wi-Fi 已断开（仅 Wi-Fi）', 'Internet via 4G': '通过 4G 上网',
+    'No internet: Wi-Fi uplink down (Wi-Fi only)': '无法上网：上游 Wi-Fi 已断开（仅 Wi-Fi）', 'Wi-Fi uplink down, reconnecting…': '上游 Wi-Fi 已断开，正在重新连接…', 'Internet via 4G': '通过 4G 上网',
     'Wi-Fi, 4G backup': 'Wi-Fi，4G 备用', 'Wi-Fi only': '仅 Wi-Fi', 'Checking SIM…': '正在检查 SIM 卡…', 'none': '无', 'APN': 'APN',
     'PAP': 'PAP', 'CHAP': 'CHAP', 'CHAP/PAP': 'CHAP/PAP',
     'New message': '新短信', 'No SIM card inserted': '未插入 SIM 卡', 'conversations': '个会话', 'SMS on the inserted SIM': '当前 SIM 卡上的短信',
@@ -377,7 +377,7 @@
     '{n} of 4 bars': '{n} de 4 barras', 'Low': 'Baixa', 'Hotspot address': 'Endereço do roteador',
     '{n} of {m} connected': '{n} de {m} conectados',
     'Internet via 4G': 'Internet via 4G', 'Internet via Wi-Fi · {s}': 'Internet via Wi-Fi · {s}',
-    'No internet: Wi-Fi uplink down (Wi-Fi only)': 'Sem internet: rede de origem fora do ar (só Wi-Fi)',
+    'No internet: Wi-Fi uplink down (Wi-Fi only)': 'Sem internet: rede de origem fora do ar (só Wi-Fi)', 'Wi-Fi uplink down, reconnecting…': 'Rede de origem fora do ar, reconectando…',
     'You\'re using the default admin password': 'Você está usando a senha de administrador padrão',
     'Anyone on your Wi-Fi could sign in here. Change it now.': 'Qualquer pessoa no seu Wi-Fi pode entrar aqui. Troque agora.',
     'Change': 'Alterar',
